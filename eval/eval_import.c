@@ -99,6 +99,7 @@ static RuntimeVal *eval_import_native(ImportStmt *import_stmt, Environment *env)
   for (int i = 0; native_modules[i].name != NULL; i++) {
     if (strcmp(native_modules[i].name, import_stmt->module_name) == 0) {
       Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+      module_env->is_toplevel = 1;
       native_modules[i].init_func(module_env);
       
       if (import_stmt->import_count == 0) {
@@ -146,6 +147,8 @@ static RuntimeVal *eval_import_dynamic(const char *so_path,
   }
 
   Environment *module_env = create_environment(builtins_env, (char *)so_path);
+
+  module_env->is_toplevel = 1;
   init_fn(module_env);
 
   RuntimeVal *result = (RuntimeVal *)MK_NIL();
@@ -223,6 +226,8 @@ RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
     if (tokens) free_tokens(tokens, (int)token_count);
 
     Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+
+    module_env->is_toplevel = 1;
     module_env->owned_program = program;
     run_program(program, module_env);
 

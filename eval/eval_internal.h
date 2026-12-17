@@ -40,6 +40,7 @@ NumberVal  *eval_numeric_binary_expr(NumberVal *lhs, NumberVal *rhs, const char 
 ListVal    *eval_list_binary_expr(ListVal *lhs, ListVal *rhs, const char *operator);
 RuntimeVal *eval_list_any_binary_expr(const char *operator, ListVal *lhs, RuntimeVal *rhs);
 DictVal    *eval_dict_binary_expr(DictVal *lhs, DictVal *rhs, const char *operator);
+RuntimeVal *eval_concat_into_owned(RuntimeVal *lhs, RuntimeVal *rhs);
 RuntimeVal *eval_string_repeat(StringVal *str, NumberVal *num);
 RuntimeVal *eval_binary_expr_evaluated(RuntimeVal *lhs, RuntimeVal *rhs, const char *operator);
 RuntimeVal *eval_unary_expr(UnaryExpr *unary_expr, Environment *env);
@@ -51,7 +52,7 @@ short int   is_while_finished(WhileExpr *while_expr, Environment *env);
 RuntimeVal *eval_while_expr(WhileExpr *while_expr, Environment *env);
 RuntimeVal *eval_match_expr(MatchExpr *match_expr, Environment *env);
 RuntimeVal *eval_member_expr(MemberExpr *member_expr, Environment *env);
-RuntimeVal *eval_arena_block(ArenaBlockExpr *arena_expr, Environment *env);
+RuntimeVal *eval_scoped_block(ScopedBlockExpr *block_expr, Environment *env);
 RuntimeVal *eval_if_expr(IfExpr *if_expr, Environment *env);
 RuntimeVal *eval_for_expr(ForExpr *for_expr, Environment *env);
 
@@ -66,6 +67,8 @@ RuntimeVal *get_list_slice(ListVal *list, int start, int end);
 RuntimeVal *get_string_slice(StringVal *str, int start, int end);
 RuntimeVal *eval_list_index(ListIndex *list_index, Environment *env);
 RuntimeVal *eval_dict_key(DictKey *dict_key, Environment *env);
+RuntimeVal *value_shallow_copy(RuntimeVal *val);
+void        slot_make_unique(RuntimeVal **slot);
 
 /* eval_funcs.c */
 RuntimeVal *eval_var_expr(VarDeclaration *var, Environment *env);
@@ -80,6 +83,9 @@ RuntimeVal *eval_identifier_expr(Identifier *ident, Environment *env);
 RuntimeVal *eval_func_def(FuncDef *func_def, Environment *env);
 RuntimeVal *eval_type_declaration(TypeDeclaration *type_decl, Environment *env);
 RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env);
+int          is_lvalue_expr(Expr *expr);
+RuntimeVal **resolve_slot(Expr *expr, Environment *env);
+RuntimeVal  *resolve_mut(Expr *expr, Environment *env);
 
 /* eval_import.c */
 char       *find_module_path(const char *module_name);

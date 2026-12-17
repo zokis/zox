@@ -206,8 +206,8 @@ static void serialize_node(FILE *f, Stmt *node) {
   case ReturnErrorAst:
     serialize_expr(f, ((ReturnStmt *)node)->value);
     break;
-  case ArenaBlockAst: {
-    ArenaBlockExpr *a = (ArenaBlockExpr *)node;
+  case ScopedBlockAst: {
+    ScopedBlockExpr *a = (ScopedBlockExpr *)node;
     serialize_body(f, a->body, a->body_count);
     break;
   }
@@ -433,10 +433,10 @@ static Stmt *des_continue(FILE *f) { (void)f; return (Stmt *)create_continue(); 
 static Stmt *des_return(FILE *f)   { return (Stmt *)create_return(deserialize_expr(f)); }
 static Stmt *des_return_success(FILE *f) { return (Stmt *)create_return_success(deserialize_expr(f)); }
 static Stmt *des_return_error(FILE *f) { return (Stmt *)create_return_error(deserialize_expr(f)); }
-static Stmt *des_arena_block(FILE *f) {
+static Stmt *des_scoped_block(FILE *f) {
   size_t count;
   Stmt **body = deserialize_body(f, &count);
-  return (Stmt *)create_arena_block(body, count);
+  return (Stmt *)create_scoped_block(body, count);
 }
 static Stmt *des_unwrap(FILE *f) { return (Stmt *)create_unwrap_expr(deserialize_expr(f)); }
 static Stmt *des_match(FILE *f) {
@@ -501,7 +501,7 @@ static const NodeDeserializer deserializers[] = {
   [ReturnAst] = des_return,
   [ReturnSuccessAst] = des_return_success,
   [ReturnErrorAst] = des_return_error,
-  [ArenaBlockAst] = des_arena_block,
+  [ScopedBlockAst] = des_scoped_block,
   [UnwrapAst] = des_unwrap,
   [MatchAst] = des_match,
   [TypeDeclarationAst] = des_type_decl,

@@ -157,11 +157,11 @@ Token *tokenize(const char *sourceCode, size_t *tokenCount) {
       src += 2; column += 2; continue;
     }
     if (*src == '|' && *(src + 1) == '{') {
-      add_token(&tokens, &capacity, tokenCount, create_token("|{", OpenArenaTk, line, column));
+      add_token(&tokens, &capacity, tokenCount, create_token("|{", OpenScopedTk, line, column));
       src += 2; column += 2; continue;
     }
     if (*src == '}' && *(src + 1) == '|') {
-      add_token(&tokens, &capacity, tokenCount, create_token("}|", CloseArenaTk, line, column));
+      add_token(&tokens, &capacity, tokenCount, create_token("}|", CloseScopedTk, line, column));
       src += 2; column += 2; continue;
     }
     if (*src == '|' && *(src + 1) == '>') {

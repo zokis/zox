@@ -327,8 +327,8 @@ Expr *parse_primary_expr(Parser *parser) {
   switch (tk) {
   case MatchTk:
     return parse_match_expr(parser);
-  case OpenArenaTk:
-    return parse_arena_block(parser);
+  case OpenScopedTk:
+    return parse_scoped_block(parser);
   case ImportTk:
     return (Expr *)parse_import_stmt(parser);
   case FunctionTk:
@@ -398,19 +398,19 @@ Expr *parse_primary_expr(Parser *parser) {
   }
 }
 
-Expr *parse_arena_block(Parser *parser) {
-  expect(parser, OpenArenaTk, "Expected '|{' to start arena block.");
+Expr *parse_scoped_block(Parser *parser) {
+  expect(parser, OpenScopedTk, "Expected '|{' to start scoped block.");
   size_t body_count = 0;
   Stmt **body = NULL;
 
-  while (at(parser).type != CloseArenaTk && at(parser).type != EOFTk) {
+  while (at(parser).type != CloseScopedTk && at(parser).type != EOFTk) {
     body = zox_realloc_buf(ZOX_BUF_AST, body, sizeof(Stmt *) * (body_count + 1),
-                           "parse_arena_block body");
+                           "parse_scoped_block body");
     body[body_count++] = parse_stmt(parser);
   }
 
-  expect(parser, CloseArenaTk, "Expected '}|' to end arena block.");
-  return (Expr *)create_arena_block(body, body_count);
+  expect(parser, CloseScopedTk, "Expected '}|' to end scoped block.");
+  return (Expr *)create_scoped_block(body, body_count);
 }
 
 Expr *parse_match_expr(Parser *parser) {

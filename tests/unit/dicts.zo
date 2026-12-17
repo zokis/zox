@@ -52,6 +52,9 @@ $ dict_list_mutation_by_ref() {
     let d = ["evens" -> {2, 4, 6}];
     let evens = d{"evens"};
     evens[0] = 100;
+    assert_eq(evens[0], 100);
+    assert_eq(d{"evens"}[0], 2);
+    d{"evens"}[0] = 100;
     assert_eq(d{"evens"}[0], 100)
 }
 
@@ -84,7 +87,7 @@ test("insert new key",        dict_insert);
 test("missing key is nil",    dict_missing_key);
 test("list of dicts",         list_of_dicts);
 test("dict with list values", dict_with_list_values);
-test("list mutation by ref",  dict_list_mutation_by_ref);
+test("list mutation by path", dict_list_mutation_by_ref);
 test("merge right wins",      dict_merge);
 test("keys and values",       dict_keys_values);
 

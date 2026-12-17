@@ -67,6 +67,11 @@ void run_repl(Environment *env) {
   size_t len = 0;
   ssize_t read;
 
+  /* Functions point into the AST of the line that defined them, so every
+     line's program stays alive until the REPL exits. */
+  Program **programs = NULL;
+  size_t program_count = 0;
+
   printf("Zox REPL\n");
   while (1) {
     printf(">>> ");
@@ -81,18 +86,24 @@ void run_repl(Environment *env) {
       Token *tokens = tokenize(line, &token_count);
       Parser *parser = create_parser(tokens, token_count);
       Program *program = produce_ast(parser, line);
+      programs = zox_realloc_buf(ZOX_BUF_MISC, programs,
+                                 sizeof(Program *) * (program_count + 1), "repl programs");
+      programs[program_count++] = program;
       RuntimeVal *result = eval_program(program, env);
       if (result->type != NIL_T) {
         RuntimeVal *args[] = {result};
         builtin_println_value(env, args, 1);
       }
       release(result);
-      free_program(program);
       free_tokens(tokens, token_count);
       zox_free_buf(ZOX_BUF_MISC, parser);
     }
   }
   zox_free_buf(ZOX_BUF_IO, line);
+  /* Drop every value before the ASTs their functions point into. */
+  break_env_cycles(env);
+  for (size_t i = 0; i < program_count; i++) free_program(programs[i]);
+  zox_free_buf(ZOX_BUF_MISC, programs);
 }
 
 static void declare_const(Environment *env, const char *name, RuntimeVal *val) {
@@ -100,33 +111,19 @@ static void declare_const(Environment *env, const char *name, RuntimeVal *val) {
   release(val);
 }
 
-static int parse_arena_mb(const char *value, size_t *bytes) {
-  char *end = NULL;
-  unsigned long parsed = strtoul(value, &end, 10);
-  if (parsed == 0 || end == value) return 0;
-  if (strcmp(end, "") != 0 && strcmp(end, "MB") != 0 && strcmp(end, "mb") != 0)
-    return 0;
-  *bytes = (size_t)parsed * 1024 * 1024;
-  return 1;
-}
-
 static int parse_cli(int argc, char **argv, const char **filename, int *alloc_stats) {
   *filename    = NULL;
   *alloc_stats = 0;
   for (int i = 1; i < argc; i++) {
-    if (strncmp(argv[i], "--arena=", 8) == 0) {
-      size_t bytes = 0;
-      if (!parse_arena_mb(argv[i] + 8, &bytes)) {
-        fprintf(stderr, "Invalid --arena value. Use --arena=N or --arena=NMB.\n");
-        return 0;
-      }
-      zox_arena_init(bytes);
-    } else if (strcmp(argv[i], "--alloc-stats") == 0) {
+    if (strcmp(argv[i], "--alloc-stats") == 0) {
       *alloc_stats = 1;
+    } else if (strncmp(argv[i], "--", 2) == 0) {
+      fprintf(stderr, "Unknown option: %s\n", argv[i]);
+      return 0;
     } else if (*filename == NULL) {
       *filename = argv[i];
     } else {
-      fprintf(stderr, "Usage: %s [--arena=NMB] [--alloc-stats] [file.zo]\n", argv[0]);
+      fprintf(stderr, "Usage: %s [--alloc-stats] [file.zo]\n", argv[0]);
       return 0;
     }
   }
@@ -142,6 +139,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   Environment *env = create_environment(NULL, "global");
+  env->is_toplevel = 1;
   builtins_env = env;
   register_builtins(env);
   declare_const(env, "nil",   (RuntimeVal *)MK_NIL());
@@ -192,7 +190,6 @@ int main(int argc, char **argv) {
 
   if (alloc_stats) zox_alloc_report(stderr);
 
-  zox_alloc_cleanup();  /* drain free lists before releasing arena memory */
-  zox_arena_destroy();
+  zox_alloc_cleanup();
   return 0;
 }

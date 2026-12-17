@@ -309,3 +309,58 @@ RuntimeVal *eval_dict_key(DictKey *dict_key, Environment *env) {
   if (result == NULL) return (RuntimeVal *)MK_NIL();
   return result;
 }
+
+/* Values are shared between owners until one of them writes. These two are the
+   copy-on-write step: one level is copied, children stay shared. */
+RuntimeVal *value_shallow_copy(RuntimeVal *val) {
+  switch (val->type) {
+    case LIST_T: {
+      ListVal *old = (ListVal *)val;
+      ListVal *copy = MK_LIST(old->size);
+      for (size_t i = 0; i < old->size; i++) {
+        copy->items[i] = old->items[i];
+        retain(copy->items[i]);
+      }
+      copy->size = old->size;
+      return (RuntimeVal *)copy;
+    }
+    case DICT_T: {
+      DictVal *old = (DictVal *)val;
+      DictVal *copy = MK_DICT(old->capacity);
+      for (size_t i = 0; i < old->capacity; i++) {
+        if (old->entries[i].key) {
+          dict_set_val(copy, old->entries[i].key, old->entries[i].value);
+        }
+      }
+      return (RuntimeVal *)copy;
+    }
+    case STRUCT_T: {
+      StructVal *old = (StructVal *)val;
+      size_t count = old->type_def->field_count;
+      RuntimeVal *inline_values[4];
+      RuntimeVal **values = count <= 4
+          ? inline_values
+          : zox_alloc_buf(ZOX_BUF_STRUCT_VALUES, sizeof(RuntimeVal *) * count,
+                          "struct copy values");
+      for (size_t i = 0; i < count; i++) {
+        values[i] = old->values[i];
+        retain(values[i]);
+      }
+      RuntimeVal *copy = (RuntimeVal *)MK_STRUCT_COPY_VALUES(old->type_def, values);
+      if (count > 4) zox_free_buf(ZOX_BUF_STRUCT_VALUES, values);
+      return copy;
+    }
+    default:
+      retain(val);
+      return val;
+  }
+}
+
+/* After this the value in *slot has exactly one owner and may be written. */
+void slot_make_unique(RuntimeVal **slot) {
+  RuntimeVal *val = *slot;
+  if (!val || val->ref_count <= 1) return; /* unique, or static singleton */
+  if (val->type != LIST_T && val->type != DICT_T && val->type != STRUCT_T) return;
+  *slot = value_shallow_copy(val);
+  release(val);
+}

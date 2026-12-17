@@ -57,7 +57,7 @@ contexts:
       scope: keyword.operator.unwrap.zox
 
     - match: '\|\{|\}\|'
-      scope: keyword.operator.promotion.zox
+      scope: keyword.operator.scoped-block.zox
 
     - match: '\b(println|print|len|find|keys|values|sum|typeof|copy|random|random_int|has_key|get|setdefault|ok|err|is_ok|is_err|get_ok|get_err)\b'
       scope: support.function.builtin.zox

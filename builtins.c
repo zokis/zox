@@ -306,7 +306,9 @@ static void register_collection_builtins(Environment *env) {
   declare_owned(env, "values", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_values));
   declare_owned(env, "has_key", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_has_key));
   declare_owned(env, "get", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_get));
-  declare_owned(env, "setdefault", (RuntimeVal *)MK_FUNCTION(triple_param, 3, NULL, 0, NULL, builtin_setdefault));
+  FunctionVal *setdefault_fn = MK_FUNCTION(triple_param, 3, NULL, 0, NULL, builtin_setdefault);
+  setdefault_fn->mutates_arg0 = 1; /* writes the default into the caller's dict */
+  declare_owned(env, "setdefault", (RuntimeVal *)setdefault_fn);
   declare_owned(env, "len", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_len));
   declare_owned(env, "sum", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_sum));
   declare_owned(env, "find", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_find));

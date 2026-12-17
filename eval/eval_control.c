@@ -49,9 +49,10 @@ RuntimeVal *eval_while_expr(WhileExpr *while_expr, Environment *env) {
   while (eval_boolean_condition(while_expr->condition, while_env,
                                 "Condition of '#' must be a boolean.\n")) {
     Environment *while_env_loop = create_environment(while_env, "while_env_loop");
-    RuntimeVal *old = lastEvaluated;
+    /* Drop the previous iteration's value first: holding it would make a
+       list the body appends to look shared and force a copy every pass. */
+    release(lastEvaluated);
     lastEvaluated = eval_stmt_block(while_expr->body, while_expr->body_count, while_env_loop);
-    release(old);
     free_environment(while_env_loop);
     if (handle_loop_control_flow()) break;
   }
@@ -97,9 +98,8 @@ RuntimeVal *eval_for_expr(ForExpr *for_expr, Environment *env) {
     if (!cond) break;
 
     Environment *for_env_loop = create_environment(for_env, "for_env_loop");
-    RuntimeVal *old = lastEvaluated;
+    release(lastEvaluated); /* see eval_while_expr */
     lastEvaluated = eval_stmt_block(for_expr->body, for_expr->body_count, for_env_loop);
-    release(old);
     free_environment(for_env_loop);
 
     if (handle_loop_control_flow()) break;
@@ -113,29 +113,20 @@ RuntimeVal *eval_for_expr(ForExpr *for_expr, Environment *env) {
 
 #include "../zox_alloc.h"
 
-RuntimeVal *eval_arena_block(ArenaBlockExpr *arena_expr, Environment *env) {
-  size_t snapshot = zox_arena_get_offset();
-  Environment *arena_env = create_environment(env, "arena_env");
-  RuntimeVal *lastEvaluated = eval_stmt_block(arena_expr->body, arena_expr->body_count,
-                                              arena_env);
+RuntimeVal *eval_scoped_block(ScopedBlockExpr *block_expr, Environment *env) {
+  Environment *block_env = create_environment(env, "block_env");
+  RuntimeVal *lastEvaluated = eval_stmt_block(block_expr->body, block_expr->body_count,
+                                              block_env);
 
-  /* Promotion phase: deep clone into heap (force_heap) then reset arena. */
+  /* The block catches `_>>`: its value becomes the value of the block. */
   if (cf_signal == CF_RETURN) {
     release(lastEvaluated);
     lastEvaluated = cf_take_return_val();
     cf_signal = CF_NONE;
   }
 
-  zox_alloc_force_heap(1);
-  RuntimeVal *promoted = promote_val(lastEvaluated);
-  if (promoted == lastEvaluated) retain(promoted);
-  zox_alloc_force_heap(0);
-
-  release(lastEvaluated);
-  free_environment(arena_env);
-  zox_arena_set_offset(snapshot);
-
-  return promoted;
+  free_environment(block_env);
+  return lastEvaluated;
 }
 
 RuntimeVal *eval_match_expr(MatchExpr *match_expr, Environment *env) {
@@ -192,36 +183,6 @@ RuntimeVal *eval_member_expr(MemberExpr *member_expr, Environment *env) {
   char error_msg[100];
   snprintf(error_msg, sizeof(error_msg), "Struct 'type<%s>' has no field '%s'.", 
            sv->type_def->name, member_expr->member);
-  release(object);
-  error(error_msg);
-  return (RuntimeVal *)MK_NIL();
-}
-
-RuntimeVal *eval_assign_member_expr(AssignMemberExpr *node, Environment *env) {
-  RuntimeVal *value  = evaluate(&(node->value->stmt), env);
-  RuntimeVal *object = evaluate(&(node->object->stmt), env);
-  
-  if (object->type != STRUCT_T) {
-    release(value);
-    release(object);
-    error("Attempted to assign member of a non-struct value.");
-  }
-  
-  StructVal *sv = (StructVal *)object;
-  for (size_t i = 0; i < sv->type_def->field_count; i++) {
-    if (strcmp(sv->type_def->fields[i], node->member) == 0) {
-      release(sv->values[i]);
-      sv->values[i] = value;
-      retain(value);
-      release(object);
-      return value;
-    }
-  }
-  
-  char error_msg[100];
-  snprintf(error_msg, sizeof(error_msg), "Struct 'type<%s>' has no field '%s'.", 
-           sv->type_def->name, node->member);
-  release(value);
   release(object);
   error(error_msg);
   return (RuntimeVal *)MK_NIL();

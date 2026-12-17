@@ -41,11 +41,7 @@ gcc -O2 -o zox \
 ```bash
 ./zox              # REPL
 ./zox file.zo      # run file
-./zox --arena=8MB file.zo # allocate Environment arena
 ```
-
-**Arena Sizing:**
-The `--arena` flag is a tuning knob. A too-small arena can be slower than no arena due to malloc fallbacks. The ideal size is the first power-of-two above the `arena used=` value reported by `./zox --alloc-stats file.zo`.
 
 REPL:
 
@@ -79,8 +75,9 @@ Zox is dynamically typed. Blocks return their last evaluated value.
 
 Zox includes several optimizations for speed and memory:
 - **Open Addressing:** Dictionaries use linear probing for cache-friendly lookups.
-- **In-place Mutation:** Concatenation (`+`) is in-place when objects have a single reference.
-- **Environment Registry:** Reliable memory cleanup of closure cycles at shutdown.
+- **Copy-on-Write Values:** Lists, dicts and structs have value semantics; copies are shared until one side writes.
+- **In-place Mutation:** Writes and `+` on a value with a single owner happen in place.
+- **Deterministic Scopes:** Frames and blocks free their variables when they end; closures capture by copy.
 - **ASan Clean:** Zero memory leaks in core operations.
 
 ## Syntax
@@ -113,6 +110,13 @@ $ make_adder(n) {
 let add5 = make_adder(5);
 println(add5(10)) -# 15
 ```
+
+Local functions capture outer locals by copy; module-level variables are shared.
+Two local functions cannot call each other (define them at module level or pass
+one to the other as an argument; see the "Known limitation" note in
+`docs/language-spec.md`).
+Collections are values: `let b = a` and function arguments never alias. See
+`docs/language-spec.md` (Functions, Value Semantics).
 
 Conditionals:
 
@@ -287,13 +291,12 @@ Main areas:
 
 Runtime ownership:
 
-- `RuntimeVal` and `Environment` use manual reference counting.
+- Values have value semantics, implemented as reference-counted objects copied on write.
+- Frame and block environments are freed when they end; closures hold a frozen copy of the locals they use.
 - `nil`, booleans, and integers `0..255` are static singletons.
 - `evaluate()` returns values with caller ownership.
 - `declare_owned()` stores newly-created values without leaking the creator ref.
-- `break_env_cycles()` releases captured env cycles before shutdown.
-- `--arena=NMB` allocates Environment structs from a bump arena; malloc
-  fallback handles arena exhaustion.
+- `break_env_cycles()` releases the module-scope/function cycles before shutdown.
 - Fixed-size runtime structs use per-type free-list pools; variable-size
   buffers still use normal allocation.
 

@@ -1,18 +1,18 @@
 ~> test { suite, test, assert_eq, assert_true, test_summary };
 
-suite("Exhaustive Arena Promotion");
+suite("Scoped Block Return Values");
 
 $ t_nil() {
     let x = |{ _>> nil }|;
     assert_eq(x, nil)
 }
-test("Promote Nil", t_nil);
+test("Return Nil", t_nil);
 
 $ t_num() {
     let x = |{ _>> 42.5 }|;
     assert_eq(x, 42.5)
 }
-test("Promote Number", t_num);
+test("Return Number", t_num);
 
 $ t_bool() {
     let t = |{ _>> true }|;
@@ -20,13 +20,13 @@ $ t_bool() {
     assert_true(t);
     assert_eq(f, false)
 }
-test("Promote Boolean", t_bool);
+test("Return Boolean", t_bool);
 
 $ t_str() {
-    let x = |{ _>> "hello arena" + " world" }|;
-    assert_eq(x, "hello arena world")
+    let x = |{ _>> "hello block" + " world" }|;
+    assert_eq(x, "hello block world")
 }
-test("Promote String", t_str);
+test("Return String", t_str);
 
 $ t_list() {
     let x = |{
@@ -37,7 +37,7 @@ $ t_list() {
     assert_eq(x[1][0], 2);
     assert_eq(x[1][1][0], 3)
 }
-test("Promote List (deep)", t_list);
+test("Return List (deep)", t_list);
 
 $ t_dict() {
     let x = |{
@@ -46,7 +46,7 @@ $ t_dict() {
     }|;
     assert_eq(x{"k"}{"inner"}, 99)
 }
-test("Promote Dict (deep)", t_dict);
+test("Return Dict (deep)", t_dict);
 
 type Person { name, age };
 $ t_struct() {
@@ -56,7 +56,7 @@ $ t_struct() {
     assert_eq(p.name, "Zox");
     assert_eq(p.age, 1)
 }
-test("Promote Custom Type (Struct)", t_struct);
+test("Return Custom Type (Struct)", t_struct);
 
 type Node { val, next };
 $ t_nested_struct() {
@@ -67,7 +67,7 @@ $ t_nested_struct() {
     assert_eq(n.next.val, 2);
     assert_eq(n.next.next, nil)
 }
-test("Promote Nested Structs", t_nested_struct);
+test("Return Nested Structs", t_nested_struct);
 
 $ t_closure() {
     let f = |{
@@ -76,7 +76,7 @@ $ t_closure() {
     }|;
     assert_eq(f(5), 105)
 }
-test("Promote Closure", t_closure);
+test("Return Closure", t_closure);
 
 type Wrapper { data };
 $ t_mixed() {
@@ -87,7 +87,7 @@ $ t_mixed() {
     assert_eq(x[0]{"a"}.data, 10);
     assert_eq(x[1]{"b"}.data, 20)
 }
-test("Complex Mixed Promotion", t_mixed);
+test("Complex Mixed Value", t_mixed);
 
 $ t_growth() {
     let x = |{
@@ -100,6 +100,6 @@ $ t_growth() {
     assert_eq(len(x), 100);
     assert_eq(x[99], 99)
 }
-test("Large List Growth in Arena", t_growth);
+test("Large List Growth in Block", t_growth);
 
 test_summary()

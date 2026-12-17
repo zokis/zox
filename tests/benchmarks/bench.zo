@@ -121,10 +121,10 @@ println(len(g{"true"}))
 let dt = parse("2026-05-03 15:00:00");
 println(format(dt, "YYYY"))
 
--# 10. Arena Stress
-let arena_result = |{
+-# 10. Scoped Block Stress
+let block_result = |{
     let huge_list = {};
     @(let h = 0; h < 1000; h = h + 1) { huge_list << h }
     _>> len(huge_list)
 }|;
-println(arena_result)
+println(block_result)

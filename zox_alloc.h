@@ -37,10 +37,9 @@ typedef enum {
 } ZoxBufKind;
 
 typedef struct {
-  size_t alloc;  /* total zox_alloc_obj calls */
+  size_t alloc;  /* fresh allocations (free list miss) */
   size_t reuse;  /* served from free list */
-  size_t arena;  /* served by arena bump */
-  size_t heap;   /* served by malloc (overflow or no-arena) */
+  size_t heap;   /* served by malloc */
   size_t freed;  /* total zox_free_obj calls */
   size_t pooled; /* returned to free list */
   size_t depth;  /* current free list depth */
@@ -55,13 +54,6 @@ typedef struct {
   size_t total_bytes;
 } ZoxBufStats;
 
-void  zox_arena_init(size_t bytes);
-void  zox_arena_destroy(void);
-void *zox_arena_get_base(void);
-size_t zox_arena_get_offset(void);
-void   zox_arena_set_offset(size_t offset);
-int    zox_arena_owns(void *ptr);
-void   zox_alloc_force_heap(int force);
 void *zox_alloc_obj(ZoxAllocKind kind, size_t size, const char *label);
 void  zox_free_obj(ZoxAllocKind kind, void *ptr);
 void *zox_alloc_buf(ZoxBufKind kind, size_t size, const char *label);

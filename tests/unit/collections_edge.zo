@@ -17,6 +17,9 @@ $ nested_mutation() {
     let matrix = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
     let row = matrix[1];
     row[1] = 99;
+    assert_eq(row[1], 99);
+    assert_eq(matrix[1][1], 5);
+    matrix[1][1] = 99;
     assert_eq(matrix[1][1], 99)
 }
 
@@ -47,6 +50,9 @@ $ dict_list_mutation() {
     let d = ["pares" -> {2, 4, 6}; "impares" -> {1, 3, 5}];
     let pares = d{"pares"};
     pares[0] = 100;
+    assert_eq(pares[0], 100);
+    assert_eq(d{"pares"}[0], 2);
+    d{"pares"}[0] = 100;
     assert_eq(d{"pares"}[0], 100)
 }
 

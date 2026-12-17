@@ -231,12 +231,12 @@ AssignDictExpr *assign_dict_expr_node(Expr *target, Expr *key, Expr *value) {
   return n;
 }
 
-ArenaBlockExpr *create_arena_block(Stmt **body, size_t body_count) {
-  ArenaBlockExpr *arena = (ArenaBlockExpr *)zox_alloc_buf(ZOX_BUF_AST, sizeof(ArenaBlockExpr), "ArenaBlockExpr");
-  arena->base.stmt.kind = ArenaBlockAst;
-  arena->body = body;
-  arena->body_count = body_count;
-  return arena;
+ScopedBlockExpr *create_scoped_block(Stmt **body, size_t body_count) {
+  ScopedBlockExpr *block = (ScopedBlockExpr *)zox_alloc_buf(ZOX_BUF_AST, sizeof(ScopedBlockExpr), "ScopedBlockExpr");
+  block->base.stmt.kind = ScopedBlockAst;
+  block->body = body;
+  block->body_count = body_count;
+  return block;
 }
 
 BreakStmt *create_break(void) {

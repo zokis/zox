@@ -195,8 +195,8 @@ static void free_return_node(Stmt *node) {
   }
 }
 
-static void free_arena_block_node(Stmt *node) {
-  ArenaBlockExpr *a = (ArenaBlockExpr *)node;
+static void free_scoped_block_node(Stmt *node) {
+  ScopedBlockExpr *a = (ScopedBlockExpr *)node;
   free_stmt_array(a->body, a->body_count);
 }
 
@@ -275,7 +275,7 @@ static NodeFreeFn node_free_handlers[] = {
   [AssignListExprAst] = free_assign_list_expr_node,
   [AssignDictExprAst] = free_assign_dict_expr_node,
   [ReturnAst] = free_return_node,
-  [ArenaBlockAst] = free_arena_block_node,
+  [ScopedBlockAst] = free_scoped_block_node,
   [ReturnSuccessAst] = free_return_node,
   [ReturnErrorAst] = free_return_node,
   [UnwrapAst] = free_unwrap_node,

@@ -15,7 +15,7 @@ type Metadata { bucket, region, priority, tags };
 type Trace { id, parent_id, depth };
 
 $ make_log(i) {
-    -# Nesting structures to stress promotion and depth
+    -# Nesting structures to stress depth
     let trace = Trace(toString(i), toString(i-1), i % 10);
     let meta = Metadata(
         "bucket-" + toString(i % 64),
@@ -39,7 +39,7 @@ $ build_logs(n) {
     let logs = {};
     let i = 0;
     #(i < n) {
-        -# Periodically use an arena to create short-lived pressure
+        -# Periodically use a scoped block to create short-lived pressure
         ?(i % 100 == 0) {
             let temp = |{
                 let batch = {};
@@ -80,6 +80,6 @@ println(stats[0])
 println(stats[1])
 println(stats[2])
 
--# Verify promotion and deep access
+-# Verify deep access
 println(start_logs[0].metadata.tags{"env"})
 println(start_logs[29999].trace.id)

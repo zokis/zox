@@ -43,7 +43,7 @@ Stmt *parse_import_stmt(Parser *parser);
 Stmt *parse_type_declaration(Parser *parser);
 Expr *parse_primary_expr(Parser *parser);
 Expr *parse_match_expr(Parser *parser);
-Expr *parse_arena_block(Parser *parser);
+Expr *parse_scoped_block(Parser *parser);
 Expr *parse_if_expr(Parser *parser);
 Expr *parse_while_expr(Parser *parser);
 Expr *parse_for_expr(Parser *parser);

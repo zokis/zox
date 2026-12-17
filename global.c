@@ -204,8 +204,8 @@ const char *token_type_to_string(ZoxTokenType type) {
     case BreakTk:            name = "'~!!'"; break;
     case ContinueTk:         name = "'__>'"; break;
     case ReturnTk:           name = "'_>>'"; break;
-    case OpenArenaTk:        name = "'|{'"; break;
-    case CloseArenaTk:       name = "'}|'"; break;
+    case OpenScopedTk:        name = "'|{'"; break;
+    case CloseScopedTk:       name = "'}|'"; break;
     case ReturnSuccessTk:    name = "'_>>@'"; break;
     case ReturnErrorTk:      name = "'_>>!'"; break;
     case UnwrapTk:           name = "'!?'"; break;

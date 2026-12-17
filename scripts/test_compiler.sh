@@ -19,6 +19,8 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 pass_count=0
 fail_count=0
 failed=()
+COMPILER_FLAGS=()
+if [ "${ZOX_TEST_LTO:-0}" = 1 ]; then COMPILER_FLAGS+=(--lto); fi
 
 fail() {
   printf 'FAIL %s (%s)\n' "$1" "$2"
@@ -35,7 +37,7 @@ for test_file in "${TEST_CASES[@]}"; do
   ./zox "$test_file" > "$expected_out" 2> /dev/null < /dev/null
   expected_status=$?
 
-  if ! ./zoxc "$test_file" -o "$compiled_bin" > "$TMP_DIR/$name.build" 2>&1; then
+  if ! ./zoxc "$test_file" -o "$compiled_bin" "${COMPILER_FLAGS[@]}" > "$TMP_DIR/$name.build" 2>&1; then
     fail "$test_file" "does not compile"
     sed 's/^/    /' "$TMP_DIR/$name.build" | head -20
     continue

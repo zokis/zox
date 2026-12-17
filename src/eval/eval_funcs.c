@@ -198,6 +198,7 @@ RuntimeVal *eval_identifier_expr(Identifier *ident, Environment *env) {
 RuntimeVal *eval_func_def(FuncDef *func_def, Environment *env) {
   FunctionVal *func_val = MK_FUNCTION(func_def->params, func_def->param_count,
                                       func_def->body, func_def->body_count, env, NULL);
+  func_val->source_name = error_cursor.file;
   /* Lets a local function call itself; a capture never owns its function. */
   capture_set_self(func_val->env, func_def->name, (RuntimeVal *)func_val);
   declare_var(env, func_def->name, (RuntimeVal *)func_val);
@@ -247,6 +248,8 @@ static void release_call_args(RuntimeVal **args, size_t arg_count) {
 
 static RuntimeVal *eval_function_body(FunctionVal *func, Environment *func_env) {
   RuntimeVal *lastEvaluated = (RuntimeVal *)MK_NIL();
+  ErrorCursor caller = error_cursor;
+  error_cursor.file = func->source_name;
 
   for (size_t i = 0; i < func->body_count; i++) {
     RuntimeVal *tmp = evaluate(func->body[i], func_env);
@@ -269,6 +272,7 @@ static RuntimeVal *eval_function_body(FunctionVal *func, Environment *func_env) 
     }
   }
 
+  error_cursor = caller;
   return lastEvaluated;
 }
 

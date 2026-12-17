@@ -242,6 +242,7 @@ FunctionVal *MK_FUNCTION(char **params, size_t param_count, Stmt **body,
   val->param_count    = param_count;
   val->body           = body;
   val->body_count     = body_count;
+  val->source_name    = NULL;
   /* Toplevel scope is kept by reference; outer locals are captured by copy. */
   val->env            = env != NULL ? capture_environment(env) : NULL;
   val->mutates_arg0   = 0;

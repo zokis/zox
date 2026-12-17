@@ -1,79 +1,92 @@
 # Zox Makefile
 
 CC      = gcc
+PREFIX  ?= /usr/local
+DESTDIR ?=
 ZOX_ALLOC_STATS ?= 0
 
 # Interpreter sources (no codegen)
-AST_SRCS = ast/ast_nodes.c ast/ast_free.c
-AST_SERIAL_SRCS = ast/ast_serial.c
-PARSER_SRCS = lexer.c \
-              parser/parser_core.c parser/parser_exprs.c parser/parser_stmts.c
+AST_SRCS = src/ast/ast_nodes.c src/ast/ast_free.c
+AST_SERIAL_SRCS = src/ast/ast_serial.c
+PARSER_SRCS = src/lexer.c \
+              src/parser/parser_core.c src/parser/parser_exprs.c src/parser/parser_stmts.c
 
-SRCS    = main.c \
+SRCS    = src/main.c \
           $(AST_SRCS) \
           $(AST_SERIAL_SRCS) \
           $(PARSER_SRCS) \
-          values.c \
-          eval/eval_core.c eval/eval_ops.c eval/eval_control.c \
-          eval/eval_collections.c eval/eval_funcs.c eval/eval_import.c \
-          malloc_safe.c zox_alloc.c env.c debug.c hash.c builtins.c global.c native_modules.c
+          src/values.c \
+          src/eval/eval_core.c src/eval/eval_ops.c src/eval/eval_control.c \
+          src/eval/eval_collections.c src/eval/eval_funcs.c src/eval/eval_import.c \
+          src/malloc_safe.c src/zox_alloc.c src/env.c src/debug.c src/hash.c src/builtins.c src/global.c src/native_modules.c
 
 # Compiler sources (parser + codegen only, no eval/runtime)
-ZOXC_SRCS = zoxc.c codegen/core.c codegen/analysis.c codegen/stmt.c codegen/expr.c \
+ZOXC_SRCS = src/zoxc.c src/codegen/core.c src/codegen/analysis.c src/codegen/stmt.c src/codegen/expr.c \
             $(AST_SRCS) \
             $(PARSER_SRCS) \
-            values.c env.c \
-            malloc_safe.c zox_alloc.c hash.c global.c debug.c
+            src/values.c src/env.c \
+            src/malloc_safe.c src/zox_alloc.c src/hash.c src/global.c src/debug.c
 
 LIBS     = -lm -ldl -Wl,--export-dynamic
 BIN      = zox
-CPPFLAGS = -DZOX_ALLOC_STATS=$(ZOX_ALLOC_STATS)
+CPPFLAGS = -Isrc -DZOX_ALLOC_STATS=$(ZOX_ALLOC_STATS)
 
 # Runtime linked into every binary zoxc produces: the interpreter without its
 # main(), plus the helpers the generated C calls.
 RT_LIB   = libzoxrt.a
 RT_DIR   = build/rt
-RT_SRCS  = zox_rt.c $(filter-out main.c,$(SRCS))
-RT_OBJS  = $(RT_SRCS:%.c=$(RT_DIR)/%.o)
+RT_SRCS  = src/zox_rt.c $(filter-out src/main.c,$(SRCS))
+RT_OBJS  = $(patsubst src/%.c,$(RT_DIR)/%.o,$(RT_SRCS))
+SRC_HEADERS = $(wildcard src/*.h src/*/*.h)
 
 CFLAGS_RELEASE = -O2 $(CPPFLAGS)
 CFLAGS_DEV     = -g -fsanitize=address -fno-omit-frame-pointer $(CPPFLAGS)
 CFLAGS_LIB     = -shared -fPIC -O2 $(CPPFLAGS)
+RT_CFLAGS      ?= $(CFLAGS_RELEASE)
 
-# Auto-discover lib/*.c files.
-LIB_SRCS := $(wildcard lib/*.c)
-LIB_SOS  := $(LIB_SRCS:.c=.so)
+# Dynamic module sources live in src; loadable libraries stay in lib.
+LIB_SRCS := $(wildcard src/lib/*.c)
+LIB_SOS  := $(patsubst src/lib/%.c,lib/%.so,$(LIB_SRCS))
 
-.PHONY: all dev alloc-stats compiler runtime compiler-test test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
+.PHONY: all dev alloc-stats compiler runtime runtime-lto compiler-test compiler-test-lto test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
 
 ## Build interpreter and compiler (default).
 all: $(BIN) zoxc
 
-$(BIN): $(SRCS)
+$(BIN): $(SRCS) $(SRC_HEADERS) Makefile
 	$(CC) $(CFLAGS_RELEASE) -o $(BIN) $(SRCS) $(LIBS)
 
 ## Build AOT compiler binary and the runtime it links against.
 compiler: zoxc
 
-zoxc: $(ZOXC_SRCS) codegen.h codegen/internal.h $(RT_LIB)
+zoxc: $(ZOXC_SRCS) $(SRC_HEADERS) $(RT_LIB) Makefile
 	$(CC) $(CFLAGS_RELEASE) -o zoxc $(ZOXC_SRCS) -lm
 
 ## Build the runtime library for compiled programs.
 runtime: $(RT_LIB)
 
+## Build a separate runtime with link-time optimization; normal builds stay intact.
+runtime-lto:
+	$(MAKE) RT_LIB=libzoxrt_lto.a RT_DIR=build/rt-lto RT_CFLAGS='$(CFLAGS_RELEASE) -flto' runtime
+
 $(RT_LIB): $(RT_OBJS)
 	rm -f $@
 	ar rcs $@ $(RT_OBJS)
 
-$(RT_DIR)/%.o: %.c
+$(RT_DIR)/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_RELEASE) -MMD -MP -c -o $@ $<
+	$(CC) $(RT_CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(RT_OBJS:.o=.d)
 
 ## Compare zox vs zoxc output on the examples and the unit tests.
 compiler-test: all
 	@bash scripts/test_compiler.sh
+	@python3 scripts/test_compiler_diagnostics.py
+
+compiler-test-lto: all runtime-lto
+	@ZOX_TEST_LTO=1 bash scripts/test_compiler.sh
+	@ZOX_TEST_LTO=1 python3 scripts/test_compiler_diagnostics.py
 
 ## Build interpreter with AddressSanitizer.
 dev:
@@ -83,15 +96,15 @@ dev:
 alloc-stats:
 	$(MAKE) ZOX_ALLOC_STATS=1 all
 
-## Build all lib/*.c files into lib/*.so.
+## Build all src/lib/*.c files into lib/*.so.
 libs: $(LIB_SOS)
 
-lib/%.so: lib/%.c
-	$(CC) $(CFLAGS_LIB) -o $@ $< -I.
+lib/%.so: src/lib/%.c $(SRC_HEADERS) Makefile
+	$(CC) $(CFLAGS_LIB) -o $@ $< -Isrc
 
 ## Build specific lib: make buildlib LIB=json.
 buildlib:
-	$(CC) $(CFLAGS_LIB) -o lib/$(LIB).so lib/$(LIB).c -I.
+	$(CC) $(CFLAGS_LIB) -o lib/$(LIB).so src/lib/$(LIB).c -Isrc
 
 ## Build core and all libs.
 full: all libs
@@ -130,20 +143,20 @@ bench-leak: fulldev
 
 ## Remove binaries and compiled libs.
 clean:
-	rm -f $(BIN) zoxc $(RT_LIB) $(LIB_SOS)
-	rm -rf $(RT_DIR)
+	rm -f $(BIN) zoxc $(RT_LIB) libzoxrt_lto.a $(LIB_SOS)
+	rm -rf $(RT_DIR) build/rt-lto
 
-## Install into /usr/local/bin.
+## Install binaries and runtime; DESTDIR supports a staged installation.
 install: all
-	cp $(BIN) /usr/local/bin/$(BIN)
-	cp zoxc /usr/local/bin/zoxc
-	mkdir -p /usr/local/lib/zox/eval
-	cp $(RT_LIB) *.h /usr/local/lib/zox/
-	cp eval/*.h /usr/local/lib/zox/eval/
+	mkdir -p "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/lib/zox/eval"
+	cp $(BIN) zoxc "$(DESTDIR)$(PREFIX)/bin/"
+	cp $(RT_LIB) src/*.h "$(DESTDIR)$(PREFIX)/lib/zox/"
+	@if [ -f libzoxrt_lto.a ]; then cp libzoxrt_lto.a "$(DESTDIR)$(PREFIX)/lib/zox/"; fi
+	cp src/eval/*.h "$(DESTDIR)$(PREFIX)/lib/zox/eval/"
 
 ## List available libs.
 listlibs:
-	@echo "Available libs in lib/:"
+	@echo "Available module sources in src/lib/:"
 	@for f in $(LIB_SRCS); do echo "  $$(basename $$f .c)"; done
 
 ## Help.
@@ -154,7 +167,9 @@ help:
 	@echo "  make alloc-stats - build core with allocator stats enabled"
 	@echo "  make compiler - build zoxc and its runtime (libzoxrt.a)"
 	@echo "  make compiler-test - compare zox vs zoxc on the examples and unit tests"
-	@echo "  make libs     - build all libs in lib/*.c"
+	@echo "  make runtime-lto - build the optional runtime for zoxc --lto"
+	@echo "  make compiler-test-lto - check equivalence and diagnostics with LTO"
+	@echo "  make libs     - build src/lib/*.c into lib/*.so"
 	@echo "  make buildlib LIB=json  - build lib/json.so"
 	@echo "  make full     - core + all libs"
 	@echo "  make fulldev  - dev core + all libs"

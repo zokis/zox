@@ -21,6 +21,8 @@ RuntimeVal *eval_program(Program *program, Environment *env) {
   if (program->body_count == 0) {
     return (RuntimeVal *)MK_NIL();
   }
+  ErrorCursor caller = error_cursor;
+  error_cursor.file = program->source_name;
   RuntimeVal *lastEvaluated = NULL;
   for (size_t i = 0; i < program->body_count; i++) {
     RuntimeVal *result = evaluate(program->body[i], env);
@@ -30,6 +32,7 @@ RuntimeVal *eval_program(Program *program, Environment *env) {
       release(old);
     }
   }
+  error_cursor = caller;
   return lastEvaluated;
 }
 
@@ -105,6 +108,11 @@ static RuntimeVal *eval_unwrap_node(UnwrapExpr *u, Environment *env) {
 
 RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
   RuntimeVal *result = NULL;
+  ErrorCursor caller = error_cursor;
+  if (astNode->line > 0) {
+    error_cursor.line = astNode->line;
+    error_cursor.column = astNode->column;
+  }
 
   switch (astNode->kind) {
   case ProgramAst:
@@ -216,6 +224,7 @@ RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
     break;
   default: error("This AST Node has not yet been setup for interpretation.\n");
   }
+  error_cursor = caller;
   return result;
 }
 

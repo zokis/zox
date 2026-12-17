@@ -13,17 +13,18 @@ source -> lexer -> parser -> AST -> evaluator -> RuntimeVal
 
 | Area | Files |
 |---|---|
-| Entry point | `main.c` |
-| Lexer | `lexer.c`, `lexer.h` |
-| Parser | `parser/parser_core.c`, `parser/parser_exprs.c`, `parser/parser_stmts.c`, `parser/parser_internal.h`, `parser.h` |
-| AST | `ast/ast_nodes.c`, `ast/ast_free.c`, `ast/ast_serial.c`, `ast.h` |
-| Evaluator | `eval/eval_core.c`, `eval/eval_ops.c`, `eval/eval_control.c`, `eval/eval_collections.c`, `eval/eval_funcs.c`, `eval/eval_import.c`, `eval/eval_internal.h`, `eval.h` |
-| Runtime values | `values.c`, `values.h` |
-| Environment | `env.c`, `env.h` |
-| Builtins | `builtins.c`, `builtins.h` |
-| Native modules | `native_modules.c`, `native_modules/*.c`, `native_modules.h` |
-| Dynamic module API | `zox_module.h` |
-| Utilities | `global.c`, `global.h`, `hash.c`, `hash.h`, `malloc_safe.c`, `malloc_safe.h`, `zox_alloc.c`, `zox_alloc.h`, `debug.c` |
+| Entry point | `src/main.c` |
+| Lexer | `src/lexer.c`, `src/lexer.h` |
+| Parser | `src/parser/parser_core.c`, `src/parser/parser_exprs.c`, `src/parser/parser_stmts.c`, `src/parser/parser_internal.h`, `src/parser.h` |
+| AST | `src/ast/ast_nodes.c`, `src/ast/ast_free.c`, `src/ast/ast_serial.c`, `src/ast.h` |
+| Evaluator | `src/eval/eval_core.c`, `src/eval/eval_ops.c`, `src/eval/eval_control.c`, `src/eval/eval_collections.c`, `src/eval/eval_funcs.c`, `src/eval/eval_import.c`, `src/eval/eval_internal.h`, `src/eval.h` |
+| Runtime values | `src/values.c`, `src/values.h` |
+| Environment | `src/env.c`, `src/env.h` |
+| Builtins | `src/builtins.c`, `src/builtins.h` |
+| Native modules | `src/native_modules.c`, `src/native_modules/*.c`, `src/native_modules.h` |
+| Dynamic module implementations | `src/lib/*.c` (built into `lib/*.so`) |
+| Dynamic module API | `src/zox_module.h` |
+| Utilities | `src/global.c`, `src/global.h`, `src/hash.c`, `src/hash.h`, `src/malloc_safe.c`, `src/malloc_safe.h`, `src/zox_alloc.c`, `src/zox_alloc.h`, `src/debug.c` |
 
 ## Runtime Pipeline
 
@@ -97,7 +98,7 @@ Important node families:
 - imports
 - list/dict indexing and assignment
 
-`ast/ast_serial.c` writes and reads `.zoxc` cache files. Cache invalidates when
+`src/ast/ast_serial.c` writes and reads `.zoxc` cache files. Cache invalidates when
 stored source mtime differs from current source mtime.
 
 ## Evaluator
@@ -157,7 +158,7 @@ Static singletons:
 
 Singletons use `ref_count = -1`; `retain()` and `release()` skip them.
 
-Runtime allocation (`zox_alloc.c`):
+Runtime allocation (`src/zox_alloc.c`):
 
 - pooled fixed-size structs: `NumberVal`, `StringVal`, `ListVal`, `DictVal`, `Entry`, `FunctionVal`, `Environment`
 - not pooled: string contents, list item arrays, dict bucket arrays, AST arrays, token arrays
@@ -239,7 +240,7 @@ Cycle handling:
 
 ## Imports
 
-Import resolution lives in `eval/eval_import.c`.
+Import resolution lives in `src/eval/eval_import.c`.
 
 Resolution order:
 
@@ -255,13 +256,17 @@ Import kinds:
 | `.zo` | tokenize, parse, evaluate module source, keep AST in `owned_program` |
 | `.so` / `.dll` | load dynamic module, call `zox_init_module`, keep handle in parent env |
 
-Dynamic modules use `zox_module.h` and must export:
+Dynamic modules use `src/zox_module.h` and must export:
 
 ```c
 void zox_init_module(Environment *env);
 ```
 
 ## Builtins and Modules
+
+Implementation files and headers are grouped under `src/`. Sources for dynamic
+modules live in `src/lib/`, while loadable `.so` files and Zox modules live in
+the repository's `lib/` directory.
 
 Builtins are registered in `register_builtins()` with `declare_owned()`.
 

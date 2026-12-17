@@ -13,7 +13,7 @@ typedef struct {
   jmp_buf error_jmp;
 } ExecutionContext;
 
-/* Parser-updated cursor -> runtime errors keep source position. */
+/* Current source position in the parser, evaluator and generated C. */
 typedef struct {
   int         line;
   short int   column;

@@ -25,7 +25,7 @@ Token lookahead(Parser *parser, int distance) {
 
 Token eat(Parser *parser) {
   Token t = parser->tokens[parser->current++];
-  /* keep runtime errors anchored to latest token */
+  /* Anchor parser errors while consuming tokens. */
   error_cursor.line   = t.line;
   error_cursor.column = t.column;
   return t;
@@ -48,7 +48,17 @@ static Stmt *parse_return_stmt(Parser *parser, ZoxTokenType type) {
   return (Stmt *)create_return(val);
 }
 
+Stmt *parser_locate(Stmt *node, Token token) {
+  if (node && node->kind != NumericLiteralAst && node->kind != BooleanLiteralAst &&
+      node->kind != NilAst) {
+    node->line = token.line;
+    node->column = token.column;
+  }
+  return node;
+}
+
 Stmt *parse_stmt(Parser *parser) {
+  Token start = at(parser);
   Stmt *stmt = NULL;
 
   switch (at(parser).type) {
@@ -95,12 +105,14 @@ Stmt *parse_stmt(Parser *parser) {
     eat(parser);
   }
 
-  return stmt;
+  return parser_locate(stmt, start);
 }
 
 Program *produce_ast(Parser *parser, const char *source_code) {
   (void)source_code;
   Program *program = create_program(NULL, 0);
+  program->source_name = zox_strdup_buf(ZOX_BUF_STRING,
+      error_cursor.file ? error_cursor.file : "<stdin>");
   size_t capacity = 8;
   program->body = (Stmt **)zox_alloc_buf(ZOX_BUF_AST, sizeof(Stmt *) * capacity, "produce_ast");
 

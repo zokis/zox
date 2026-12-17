@@ -24,6 +24,9 @@ Token eat(Parser *parser);
 
 Token     expect(Parser *parser, ZoxTokenType type, const char *err);
 
+/* Shared literal nodes have no individual source position. */
+Stmt *parser_locate(Stmt *node, Token token);
+
 /* Parse function prototypes. */
 Expr *parse_expr(Parser *parser);
 Expr *parse_relational_expr(Parser *parser);

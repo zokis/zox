@@ -1,5 +1,5 @@
 /* External Zox module: JSON parse/stringify.
-   Compile: gcc -shared -fPIC -O2 -o json.so json.c -I..
+   Compile: make buildlib LIB=json
    Use: ~> "./lib/json.so" { parse, stringify }; */
 
 #include <stdio.h>

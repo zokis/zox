@@ -1,6 +1,6 @@
 /* Public API for external Zox modules (.so).
    Include this header when writing dynamic modules.
-   Compile: gcc -shared -fPIC -o module.so module.c
+   Compile from the repository root: gcc -shared -fPIC -Isrc -o module.so module.c
 
    Module must export exactly one function:
        void zox_init_module(Environment *env);

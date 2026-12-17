@@ -1,0 +1,31 @@
+-# Signals must survive direct calls, indirect calls, closures and arguments.
+$ stop() { ~!! println("unreachable stop") }
+$ skip() { __> println("unreachable skip") }
+
+#(true) { stop(); println("bad direct break") };
+println("after direct break");
+@(let i = 0; i < 3; i = i + 1) { skip(); println("bad direct continue") };
+println("after direct continue");
+
+$ apply(f) { f(); println("bad indirect") }
+#(true) { apply(stop); println("bad caller") };
+println("after indirect break");
+
+$ make_skip() { $ inner() { __> } _>> inner }
+let closure = make_skip();
+@(let i = 0; i < 2; i = i + 1) { closure(); println("bad closure") };
+println("after closure continue");
+
+$ use(x) { let first = 1; println("bad pending signal"); 9 }
+#(true) { use(stop()); println("bad argument break") };
+@(let i = 0; i < 2; i = i + 1) { use(skip()); println("bad argument continue") };
+println("after argument signals");
+
+-# A signal inside a loop is consumed there and must not escape its function.
+$ local_loop() { #(true) { ~!! } _>> 7 }
+println(local_loop());
+
+-# Return stays local to the callee, including calls made through a parameter.
+$ answer() { _>> 42 }
+$ invoke(f) { _>> f() + 1 }
+println(invoke(answer));

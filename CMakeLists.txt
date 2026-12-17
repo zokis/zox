@@ -5,78 +5,93 @@ set(CMAKE_C_STANDARD 11)
 
 # Sources.
 set(AST_SOURCES
-    ast/ast_nodes.c
-    ast/ast_free.c
+    src/ast/ast_nodes.c
+    src/ast/ast_free.c
 )
 
 set(AST_SERIAL_SOURCES
-    ast/ast_serial.c
+    src/ast/ast_serial.c
 )
 
 set(PARSER_SOURCES
-    lexer.c
-    parser/parser_core.c
-    parser/parser_exprs.c
-    parser/parser_stmts.c
+    src/lexer.c
+    src/parser/parser_core.c
+    src/parser/parser_exprs.c
+    src/parser/parser_stmts.c
 )
 
 set(ZOX_SOURCES
-    main.c
+    src/main.c
     ${AST_SOURCES}
     ${AST_SERIAL_SOURCES}
     ${PARSER_SOURCES}
-    values.c
-    eval/eval_core.c
-    eval/eval_ops.c
-    eval/eval_control.c
-    eval/eval_collections.c
-    eval/eval_funcs.c
-    eval/eval_import.c
-    malloc_safe.c
-    env.c
-    debug.c
-    hash.c
-    builtins.c
-    global.c
-    native_modules.c
+    src/values.c
+    src/eval/eval_core.c
+    src/eval/eval_ops.c
+    src/eval/eval_control.c
+    src/eval/eval_collections.c
+    src/eval/eval_funcs.c
+    src/eval/eval_import.c
+    src/malloc_safe.c
+    src/zox_alloc.c
+    src/env.c
+    src/debug.c
+    src/hash.c
+    src/builtins.c
+    src/global.c
+    src/native_modules.c
 )
 
 set(ZOXC_SOURCES
-    zoxc.c
-    codegen/core.c
-    codegen/analysis.c
-    codegen/stmt.c
-    codegen/expr.c
+    src/zoxc.c
+    src/codegen/core.c
+    src/codegen/analysis.c
+    src/codegen/stmt.c
+    src/codegen/expr.c
     ${AST_SOURCES}
     ${PARSER_SOURCES}
-    values.c
-    env.c
-    malloc_safe.c
-    zox_alloc.c
-    hash.c
-    global.c
-    debug.c
+    src/values.c
+    src/env.c
+    src/malloc_safe.c
+    src/zox_alloc.c
+    src/hash.c
+    src/global.c
+    src/debug.c
 )
 
 # Runtime linked into every binary zoxc produces: the interpreter without its
 # main(), plus the helpers the generated C calls. zoxc looks for libzoxrt.a
 # next to its own binary, so both are built into the source directory.
 set(ZOX_RUNTIME_SOURCES ${ZOX_SOURCES})
-list(REMOVE_ITEM ZOX_RUNTIME_SOURCES main.c)
-list(APPEND ZOX_RUNTIME_SOURCES zox_rt.c zox_alloc.c)
+list(REMOVE_ITEM ZOX_RUNTIME_SOURCES src/main.c)
+list(APPEND ZOX_RUNTIME_SOURCES src/zox_rt.c src/zox_alloc.c)
 list(REMOVE_DUPLICATES ZOX_RUNTIME_SOURCES)
 
 add_executable(zox ${ZOX_SOURCES})
 add_executable(zoxc ${ZOXC_SOURCES})
 add_library(zoxrt STATIC ${ZOX_RUNTIME_SOURCES})
-target_include_directories(zoxrt PRIVATE ${CMAKE_SOURCE_DIR})
+target_include_directories(zoxrt PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(zoxrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_target_properties(zoxc PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_dependencies(zoxc zoxrt)
 
-# Root include dir for project headers.
-target_include_directories(zox PRIVATE ${CMAKE_SOURCE_DIR})
-target_include_directories(zoxc PRIVATE ${CMAKE_SOURCE_DIR})
+option(ZOX_BUILD_LTO_RUNTIME "Build the optional runtime used by zoxc --lto" OFF)
+if (ZOX_BUILD_LTO_RUNTIME)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT ZOX_IPO_SUPPORTED OUTPUT ZOX_IPO_ERROR LANGUAGES C)
+    if (NOT ZOX_IPO_SUPPORTED)
+        message(FATAL_ERROR "LTO is unavailable: ${ZOX_IPO_ERROR}")
+    endif()
+    add_library(zoxrt_lto STATIC ${ZOX_RUNTIME_SOURCES})
+    target_include_directories(zoxrt_lto PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(zoxrt_lto PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION TRUE
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+
+# Project headers live alongside the implementation in src/.
+target_include_directories(zox PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(zoxc PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 # Compiler flags.
 if (MSVC)

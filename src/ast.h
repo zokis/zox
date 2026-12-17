@@ -49,12 +49,15 @@ typedef enum {
 
 typedef struct Stmt {
   NodeType kind;
+  int line;
+  short column;
 } Stmt;
 
 typedef struct {
   Stmt base;
   Stmt **body;
   size_t body_count;
+  char *source_name; /* owned; function bodies borrow this name */
 } Program;
 
 typedef struct {

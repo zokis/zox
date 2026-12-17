@@ -55,6 +55,7 @@ typedef struct {
   size_t param_count;
   Stmt **body;
   size_t body_count;
+  const char *source_name; /* borrowed from the owning AST or generated C */
   Environment *env;
   RuntimeVal *(*builtin_func)(Environment *env, RuntimeVal **args,
                                size_t arg_count);

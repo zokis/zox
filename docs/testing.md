@@ -120,6 +120,29 @@ Run all compiler tests:
 make compiler-test
 ```
 
+This also runs `scripts/test_compiler_diagnostics.py`, which checks exact error
+locations and messages when parsing, loading an AST cache and running a compiled
+binary. It covers imported functions after their source is removed, imported
+syntax errors, signals crossing function calls and native command-line arguments.
+It also checks recovery of the REPL's source location after an imported function
+raises an error.
+
+Run the same suite with link-time optimization:
+```bash
+make compiler-test-lto
+```
+
+The LTO runtime is built separately as `libzoxrt_lto.a`. To compare performance
+without changing the normal runtime:
+```bash
+make all runtime-lto
+python3 scripts/bench_compiler_lto.py --runs 7 --output build/compiler-lto.json
+```
+
+The benchmark checks both binaries against the interpreter, warms them up, then
+alternates their execution order and reports median wall time. Measurements are
+local to the machine; they are not a pass/fail performance threshold.
+
 Run only some files:
 ```bash
 bash scripts/test_compiler.sh examples/match_test.zo tests/unit/lists.zo
@@ -136,6 +159,27 @@ errors). For each file the runner:
 
 Run it from the repository root: imported `.zo` modules and `lib/*.so` are found
 relative to the current directory, in compiled binaries as in the interpreter.
+
+### CMake builds
+
+Configure Release with both runtimes and place the executables in the repository
+root, where the test scripts expect them:
+
+```bash
+make libs
+cmake -S . -B build/cmake-release -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD" -DZOX_BUILD_LTO_RUNTIME=ON
+cmake --build build/cmake-release --parallel 2
+bash scripts/test_compiler.sh
+bash scripts/test_compiler.sh tests/libs/unit/*.zo
+python3 scripts/test_compiler_diagnostics.py
+ZOX_TEST_LTO=1 bash scripts/test_compiler.sh
+ZOX_TEST_LTO=1 bash scripts/test_compiler.sh tests/libs/unit/*.zo
+ZOX_TEST_LTO=1 python3 scripts/test_compiler_diagnostics.py
+```
+
+Run these scripts directly to exercise the binaries built by CMake. Set
+`ZOX_BUILD_LTO_RUNTIME=OFF` to build only the normal runtime.
 
 ## Writing Unit Tests
 

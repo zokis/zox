@@ -10,6 +10,7 @@
 static int emit_value(Codegen *cg, const char *fmt, ...) {
   va_list args;
   int     t = cg_id(cg);
+  cg_location(cg, cg->node);
 
   for (int i = 0; i < cg->indent; i++) fputs("  ", cg->out);
   fprintf(cg->out, "RuntimeVal *t%d = ", t);
@@ -35,7 +36,7 @@ void opnd_drop(Codegen *cg, Opnd *o) {
    instead of being copied: the caller promises that whatever runs before the
    operand is used cannot write to it. A number literal is a constant object
    shared by every evaluation (its reference count is STATIC_REF). */
-Opnd gen_opnd(Codegen *cg, Expr *e, int borrow_ok) {
+static Opnd gen_operand(Codegen *cg, Expr *e, int borrow_ok) {
   Opnd o = {{0}, 0};
 
   if (e->stmt.kind == NumericLiteralAst) {
@@ -288,7 +289,7 @@ static int gen_unique_container(Codegen *cg, Expr *expr) {
   return slot;
 }
 
-int gen_slot(Codegen *cg, Expr *expr) {
+static int gen_place(Codegen *cg, Expr *expr) {
   int s = cg_id(cg);
 
   switch (expr->stmt.kind) {
@@ -535,7 +536,7 @@ static int gen_signal(Codegen *cg, const char *signal, int want) {
   return emit_value(cg, "(RuntimeVal *)MK_NIL()");
 }
 
-int gen_expr(Codegen *cg, Expr *expr, int want) {
+static int gen_value(Codegen *cg, Expr *expr, int want) {
   switch (expr->stmt.kind) {
     case BooleanLiteralAst:
       if (!want) return -1;
@@ -589,4 +590,36 @@ int gen_expr(Codegen *cg, Expr *expr, int want) {
       if (!want) return -1;
       return emit_value(cg, "(RuntimeVal *)MK_NIL()");
   }
+}
+
+/* Restore the enclosing operation after evaluating a child. A failing child
+   keeps its own location; a later failure in the parent uses the parent's. */
+int gen_expr(Codegen *cg, Expr *expr, int want) {
+  Stmt *parent = cg->node;
+  cg->node = expr->stmt.line ? (Stmt *)expr : parent;
+  cg_location(cg, cg->node);
+  int result = gen_value(cg, expr, want);
+  cg->node = parent;
+  cg_location(cg, parent);
+  return result;
+}
+
+Opnd gen_opnd(Codegen *cg, Expr *expr, int borrow_ok) {
+  Stmt *parent = cg->node;
+  cg->node = expr->stmt.line ? (Stmt *)expr : parent;
+  cg_location(cg, cg->node);
+  Opnd result = gen_operand(cg, expr, borrow_ok);
+  cg->node = parent;
+  cg_location(cg, parent);
+  return result;
+}
+
+int gen_slot(Codegen *cg, Expr *expr) {
+  Stmt *parent = cg->node;
+  cg->node = expr->stmt.line ? (Stmt *)expr : parent;
+  cg_location(cg, cg->node);
+  int result = gen_place(cg, expr);
+  cg->node = parent;
+  cg_location(cg, parent);
+  return result;
 }

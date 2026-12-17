@@ -48,10 +48,13 @@ static void serialize_body(FILE *f, Stmt **body, size_t count) {
 static void serialize_node(FILE *f, Stmt *node) {
   if (!node) { write_u8(f, 255); return; }
   write_u8(f, (uint8_t)node->kind);
+  write_u32(f, (uint32_t)node->line);
+  write_u32(f, (uint32_t)node->column);
 
   switch (node->kind) {
   case ProgramAst: {
     Program *p = (Program *)node;
+    write_str(f, p->source_name);
     serialize_body(f, p->body, p->body_count);
     break;
   }
@@ -269,9 +272,12 @@ static Stmt **deserialize_body(FILE *f, size_t *count_out) {
 typedef Stmt *(*NodeDeserializer)(FILE *f);
 
 static Stmt *des_program(FILE *f) {
+  char *source_name = read_str(f);
   size_t count;
   Stmt **body = deserialize_body(f, &count);
-  return (Stmt *)create_program(body, count);
+  Program *program = create_program(body, count);
+  program->source_name = source_name;
+  return (Stmt *)program;
 }
 static Stmt *des_numeric(FILE *f) { return (Stmt *)create_numeric_literal(read_f64(f)); }
 static Stmt *des_string(FILE *f) {
@@ -416,7 +422,7 @@ static Stmt *des_import(FILE *f) {
   char *module = read_str(f);
   uint32_t ic  = read_u32(f);
   ImportStmt *imp = zox_alloc_buf(ZOX_BUF_AST, sizeof(ImportStmt), "ImportStmt");
-  imp->base.kind    = ImportAst;
+  imp->base         = (Stmt){.kind = ImportAst};
   imp->module_name  = module;
   imp->import_count = ic;
   imp->imports      = ic ? zox_alloc_buf(ZOX_BUF_AST, sizeof(ImportItem *) * ic, "imports") : NULL;
@@ -515,11 +521,18 @@ static Stmt *deserialize_node(FILE *f) {
   NodeType kind = (NodeType)kind_byte;
   if (kind >= (sizeof(deserializers) / sizeof(deserializers[0]))) return NULL;
   NodeDeserializer des = deserializers[kind];
-  return des ? des(f) : NULL;
+  int line = (int)read_u32(f);
+  short column = (short)read_u32(f);
+  Stmt *node = des ? des(f) : NULL;
+  if (node && kind != NumericLiteralAst && kind != BooleanLiteralAst && kind != NilAst) {
+    node->line = line;
+    node->column = column;
+  }
+  return node;
 }
 
 #define ZOXC_MAGIC   "ZOXC"
-#define ZOXC_VERSION 1
+#define ZOXC_VERSION 2
 
 void ast_serialize(Program *program, FILE *f, uint64_t source_mtime) {
   fwrite(ZOXC_MAGIC, 1, 4, f);

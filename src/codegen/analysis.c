@@ -198,7 +198,9 @@ int an_has_signal(Stmt *n) {
     case ReturnAst:
     case ReturnSuccessAst:
     case ReturnErrorAst:
-    case UnwrapAst: return 1;
+    case UnwrapAst:
+    case CallExprAst: /* a callee can leave break/continue pending */
+    case ImportAst: return 1;
     default: break;
   }
   int found = 0;

@@ -38,6 +38,7 @@ static int is_preallocated_node(Stmt *node) {
 static void free_program_node(Stmt *node) {
   Program *p = (Program *)node;
   free_stmt_array(p->body, p->body_count);
+  zox_free_buf(ZOX_BUF_STRING, p->source_name);
 }
 
 static void free_string_literal_node(Stmt *node) {

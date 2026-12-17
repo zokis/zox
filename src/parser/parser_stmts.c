@@ -38,7 +38,7 @@ Stmt *parse_import_stmt(Parser *parser) {
 
   ImportStmt *import_stmt =
       zox_alloc_buf(ZOX_BUF_MISC, sizeof(ImportStmt), "ImportStmt allocation");
-  import_stmt->base.kind = ImportAst;
+  import_stmt->base = (Stmt){.kind = ImportAst};
   import_stmt->module_name = zox_strdup_buf(ZOX_BUF_STRING, module_name);
   import_stmt->imports = NULL;
   import_stmt->import_count = 0;
@@ -95,8 +95,8 @@ Expr *parse_if_expr(Parser *parser) {
   while (at(parser).type == ElseTk) {
     eat(parser);
     if (at(parser).type == IfTk) {
-      eat(parser);
-      else_if = (IfExpr *)parse_if_expr(parser);
+      Token start = eat(parser);
+      else_if = (IfExpr *)parser_locate((Stmt *)parse_if_expr(parser), start);
     } else {
       expect(parser, OpenBraceTk, "Expected '{' to start ':' body.");
       while (at(parser).type != CloseBraceTk) {
@@ -192,7 +192,10 @@ Expr *parse_call_expr(Parser *parser, Expr *callee) {
     args[arg_count++] = parse_expr(parser);
   }
   expect(parser, CloseParenTk, "Expected ')' after arguments.");
-  return (Expr *)create_call_expr(callee, args, arg_count);
+  Expr *call = (Expr *)create_call_expr(callee, args, arg_count);
+  call->stmt.line = callee->stmt.line;
+  call->stmt.column = callee->stmt.column;
+  return call;
 }
 
 Stmt *parse_type_declaration(Parser *parser) {

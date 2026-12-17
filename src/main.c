@@ -81,6 +81,7 @@ void run_repl(Environment *env) {
     if (strlen(line) == 0 || (strlen(line) == 1 && line[0] == ';')) continue;
 
     if (setjmp(global_context.error_jmp) == 0) {
+      error_cursor = (ErrorCursor){0};
       size_t token_count;
       Token *tokens = tokenize(line, &token_count);
       Parser *parser = create_parser(tokens, token_count);
@@ -163,6 +164,11 @@ int main(int argc, char **argv) {
 
     if (mtime > 0) {
       program = try_load_cache(cache_path, mtime);
+      if (program) {
+        /* A cached AST may have been produced using another path spelling. */
+        zox_free_buf(ZOX_BUF_STRING, program->source_name);
+        program->source_name = zox_strdup_buf(ZOX_BUF_STRING, filename);
+      }
     }
 
     if (!program) {

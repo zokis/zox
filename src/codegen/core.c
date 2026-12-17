@@ -6,6 +6,8 @@
 
 #include <sys/stat.h>
 
+#include "../global.h"
+#include "../zox_alloc.h"
 #include "../lexer.h"
 #include "../parser.h"
 #include "internal.h"
@@ -17,6 +19,14 @@ void cg_line(Codegen *cg, const char *fmt, ...) {
   vfprintf(cg->out, fmt, args);
   va_end(args);
   fputc('\n', cg->out);
+}
+
+/* Source names are string literals in the generated binary. */
+void cg_location(Codegen *cg, Stmt *node) {
+  if (!node || !node->line) return;
+  char *name = cg_string(cg->mods[cg->unit].program->source_name);
+  cg_line(cg, "error_cursor = (ErrorCursor){%d, %d, %s};", node->line, node->column, name);
+  free(name);
 }
 
 void cg_open(Codegen *cg) {
@@ -229,11 +239,16 @@ static Program *parse_module(const char *path) {
   source[len] = '\0';
   fclose(f);
 
+  ErrorCursor caller = error_cursor;
+  error_cursor.file = path;
   size_t   token_count;
   Token   *tokens  = tokenize(source, &token_count);
   Parser  *parser  = create_parser(tokens, token_count);
   Program *program = produce_ast(parser, source);
   free(source);
+  free_tokens(tokens, (int)token_count);
+  zox_free_buf(ZOX_BUF_MISC, parser);
+  error_cursor = caller;
   return program;
 }
 
@@ -248,16 +263,17 @@ int cg_module_index(Codegen *cg, const char *module_name) {
     return -1;
   }
   char *key = realpath(path, NULL);
-  free(path);
-  if (!key) return -1;
+  if (!key) { free(path); return -1; }
 
   for (size_t i = 1; i < cg->nmods; i++) {
     if (!strcmp(cg->mods[i].path, key)) {
       free(key);
+      free(path);
       return (int)i;
     }
   }
-  Program *program = parse_module(key);
+  Program *program = parse_module(path);
+  free(path);
   if (!program) {
     free(key);
     return -1;
@@ -284,6 +300,7 @@ static void gen_unit(Codegen *cg, Program *program, int unit) {
   cg->out   = open_memstream(&body_buf, &body_len);
   cg->hoist = open_memstream(&hoist_buf, &hoist_len);
   cg->unit  = unit;
+  cg->node  = NULL;
   cg->nnames = 0;
   cg->scope  = NULL;
   cg->self_fn = -1;
@@ -300,7 +317,10 @@ static void gen_unit(Codegen *cg, Program *program, int unit) {
     Stmt *stmt = program->body[i];
     cg->top_index = (int)i;
     cg_open(cg);
-    if (stmt->kind == FuncDefAst) gen_func_def(cg, (FuncDef *)stmt, 1, 0);
+    if (stmt->kind == FuncDefAst) {
+      cg_location(cg, stmt);
+      gen_func_def(cg, (FuncDef *)stmt, 1, 0);
+    }
     else                          gen_expr(cg, (Expr *)stmt, 0);
     cg_close(cg);
   }
@@ -309,9 +329,10 @@ static void gen_unit(Codegen *cg, Program *program, int unit) {
 
   if (unit == 0) fprintf(cg->funcs, "void zox_main(Environment *e%d) {\n", env);
   else           fprintf(cg->funcs, "static void zmod_%d(Environment *e%d) {\n", unit, env);
+  fputs("  ErrorCursor zcaller = error_cursor;\n", cg->funcs);
   fwrite(hoist_buf, 1, hoist_len, cg->funcs);
   fwrite(body_buf, 1, body_len, cg->funcs);
-  fputs("}\n\n", cg->funcs);
+  fputs("  error_cursor = zcaller;\n}\n\n", cg->funcs);
   free(body_buf);
   free(hoist_buf);
 }
@@ -330,6 +351,7 @@ int codegen_program(Program *program, const char *source_name, FILE *output) {
   cg.mods_cap = 8;
   cg.nmods = 1;
   cg.mods[0].path = strdup("");
+  cg.mods[0].program = program;
 
   gen_unit(&cg, program, 0);
   for (size_t i = 1; i < cg.nmods; i++) gen_unit(&cg, cg.mods[i].program, (int)i);

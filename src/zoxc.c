@@ -15,6 +15,7 @@
 #include "zox_alloc.h"
 
 #define RUNTIME_LIB "libzoxrt.a"
+#define RUNTIME_LTO_LIB "libzoxrt_lto.a"
 
 ExecutionContext global_context = {0};
 
@@ -25,16 +26,18 @@ typedef struct {
   const char *opt;
   int strip;
   int debug;
+  int lto;
 } CompilerOptions;
 
 static void usage(const char *prog) {
   fprintf(stderr,
-          "Usage: %s <file.zo> [-o output] [--emit-c file.c] [-O0|-O1|-O2|-O3|-Os] [-g] [--strip]\n"
+          "Usage: %s <file.zo> [-o output] [--emit-c file.c] [-O0|-O1|-O2|-O3|-Os] [-g] [--strip] [--lto]\n"
           "\n"
           "  -o output       binary to produce (default: a.out)\n"
           "  --emit-c file   write the generated C; no binary unless -o is also given\n"
           "  -g              keep debug information\n"
           "  --strip         strip symbols from the binary\n"
+          "  --lto           optimize across the runtime (make runtime-lto first)\n"
           "\n"
           "Environment:\n"
           "  CC               C compiler to use (default: cc)\n"
@@ -56,6 +59,8 @@ static int parse_cli(int argc, char **argv, CompilerOptions *opts) {
       opts->strip = 1;
     } else if (strcmp(arg, "-g") == 0) {
       opts->debug = 1;
+    } else if (strcmp(arg, "--lto") == 0) {
+      opts->lto = 1;
     } else if (!strcmp(arg, "-O0") || !strcmp(arg, "-O1") || !strcmp(arg, "-O2") ||
                !strcmp(arg, "-O3") || !strcmp(arg, "-Os")) {
       opts->opt = arg;
@@ -73,19 +78,19 @@ static int parse_cli(int argc, char **argv, CompilerOptions *opts) {
   return 1;
 }
 
-static int has_runtime(const char *dir) {
+static int has_runtime(const char *dir, const char *library) {
   char path[PATH_MAX];
-  if (snprintf(path, sizeof(path), "%s/" RUNTIME_LIB, dir) >= (int)sizeof(path)) return 0;
+  if (snprintf(path, sizeof(path), "%s/%s", dir, library) >= (int)sizeof(path)) return 0;
   return access(path, R_OK) == 0;
 }
 
 /* $ZOX_RUNTIME_DIR, the directory of the zoxc binary (a source checkout), or
    ../lib/zox next to it (an installed copy). */
-static int resolve_runtime_dir(char *dir, size_t dir_size) {
+static int resolve_runtime_dir(char *dir, size_t dir_size, const char *library) {
   const char *from_env = getenv("ZOX_RUNTIME_DIR");
   if (from_env && from_env[0] != '\0') {
     if (snprintf(dir, dir_size, "%s", from_env) >= (int)dir_size) return 0;
-    return has_runtime(dir);
+    return has_runtime(dir, library);
   }
 
   char    exe[PATH_MAX];
@@ -96,8 +101,20 @@ static int resolve_runtime_dir(char *dir, size_t dir_size) {
   if (!slash) return 0;
   *slash = '\0';
 
-  if (snprintf(dir, dir_size, "%s", exe) < (int)dir_size && has_runtime(dir)) return 1;
-  if (snprintf(dir, dir_size, "%s/../lib/zox", exe) < (int)dir_size && has_runtime(dir)) return 1;
+  if (snprintf(dir, dir_size, "%s", exe) < (int)dir_size && has_runtime(dir, library)) return 1;
+  if (snprintf(dir, dir_size, "%s/../lib/zox", exe) < (int)dir_size && has_runtime(dir, library)) return 1;
+  return 0;
+}
+
+/* A checkout keeps headers in src/; installed runtimes keep them by the archive. */
+static int runtime_include_flag(const char *dir, char *flag, size_t flag_size) {
+  const char *suffixes[] = {"/src", ""};
+  char header[PATH_MAX];
+  for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+    if (snprintf(header, sizeof(header), "%s%s/zox_rt.h", dir, suffixes[i]) >= (int)sizeof(header)) continue;
+    if (access(header, R_OK) != 0) continue;
+    return snprintf(flag, flag_size, "-I%s%s", dir, suffixes[i]) < (int)flag_size;
+  }
   return 0;
 }
 
@@ -164,16 +181,21 @@ static int emit_c(const char *input, const char *c_path) {
 static int build_binary(const CompilerOptions *opts, const char *c_path, const char *output) {
   char runtime_dir[PATH_MAX];
   char include_flag[PATH_MAX + 2];
-  char runtime_lib[PATH_MAX + sizeof(RUNTIME_LIB) + 1];
+  char runtime_lib[PATH_MAX + sizeof(RUNTIME_LTO_LIB) + 1];
+  const char *library = opts->lto ? RUNTIME_LTO_LIB : RUNTIME_LIB;
 
-  if (!resolve_runtime_dir(runtime_dir, sizeof(runtime_dir))) {
+  if (!resolve_runtime_dir(runtime_dir, sizeof(runtime_dir), library)) {
     fprintf(stderr,
-            "Error: cannot find the Zox runtime (" RUNTIME_LIB ").\n"
-            "Build it with 'make', or point ZOX_RUNTIME_DIR at the directory holding it.\n");
+            "Error: cannot find the Zox runtime (%s).\n"
+            "Build it with '%s', or point ZOX_RUNTIME_DIR at the directory holding it.\n",
+            library, opts->lto ? "make runtime-lto" : "make");
     return 0;
   }
-  snprintf(include_flag, sizeof(include_flag), "-I%s", runtime_dir);
-  snprintf(runtime_lib, sizeof(runtime_lib), "%s/" RUNTIME_LIB, runtime_dir);
+  if (!runtime_include_flag(runtime_dir, include_flag, sizeof(include_flag))) {
+    fprintf(stderr, "Error: cannot find Zox runtime headers in '%s' or its src/ directory.\n", runtime_dir);
+    return 0;
+  }
+  snprintf(runtime_lib, sizeof(runtime_lib), "%s/%s", runtime_dir, library);
 
   const char *cc = getenv("CC");
   if (!cc || cc[0] == '\0') cc = "cc";
@@ -182,6 +204,7 @@ static int build_binary(const CompilerOptions *opts, const char *c_path, const c
   int   n = 0;
   argv[n++] = (char *)cc;
   argv[n++] = (char *)opts->opt;
+  if (opts->lto) argv[n++] = "-flto";
   if (opts->debug) argv[n++] = "-g";
   if (opts->strip) argv[n++] = "-s";
   argv[n++] = include_flag;

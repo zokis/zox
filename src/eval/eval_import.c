@@ -244,6 +244,8 @@ RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
     source[length] = '\0';
     fclose(file);
 
+    ErrorCursor caller = error_cursor;
+    error_cursor.file = full_path;
     size_t token_count;
     Token *tokens = tokenize(source, &token_count);
     Parser *parser = create_parser(tokens, token_count);
@@ -259,6 +261,7 @@ RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
     module_env->owned_program = program;
     run_program(program, module_env);
 
+    error_cursor = caller;
     RuntimeVal *result = finish_module_import(module_env, import_stmt, env);
     zox_free_buf(ZOX_BUF_IO, full_path);
     return result;

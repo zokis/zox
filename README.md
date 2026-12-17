@@ -27,15 +27,26 @@ make clean
 
 See [`docs/testing.md`](docs/testing.md) for the full testing guide.
 
+CMake 3.20 or newer is also supported:
+
+```bash
+cmake -S . -B build/cmake-release -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD"
+cmake --build build/cmake-release --parallel 2
+```
+
+Add `-DZOX_BUILD_LTO_RUNTIME=ON` to the configure command to also build the
+runtime used by `zoxc --lto`. Dynamic modules are built with `make libs`.
+
 Manual build:
 
 ```bash
 gcc -O2 -o zox \
-  main.c ast/ast_nodes.c ast/ast_free.c ast/ast_serial.c \
-  lexer.c parser/parser_core.c parser/parser_exprs.c parser/parser_stmts.c \
-  values.c eval/eval_core.c eval/eval_ops.c eval/eval_control.c \
-  eval/eval_collections.c eval/eval_funcs.c eval/eval_import.c \
-  malloc_safe.c zox_alloc.c env.c debug.c hash.c builtins.c global.c native_modules.c \
+  src/main.c src/ast/ast_nodes.c src/ast/ast_free.c src/ast/ast_serial.c \
+  src/lexer.c src/parser/parser_core.c src/parser/parser_exprs.c src/parser/parser_stmts.c \
+  src/values.c src/eval/eval_core.c src/eval/eval_ops.c src/eval/eval_control.c \
+  src/eval/eval_collections.c src/eval/eval_funcs.c src/eval/eval_import.c \
+  src/malloc_safe.c src/zox_alloc.c src/env.c src/debug.c src/hash.c src/builtins.c src/global.c src/native_modules.c \
   -lm -ldl -Wl,--export-dynamic
 ```
 
@@ -75,7 +86,14 @@ script.zo -> zoxc -> script.c -> cc -> binary
 ./zoxc script.zo -o script       # native binary
 ./zoxc script.zo --emit-c out.c  # only the generated C
 ./zoxc script.zo -o script -O3 -g --strip
+make runtime-lto                # optional runtime built with -flto
+./zoxc script.zo -o script --lto # optimize generated C together with the runtime
 ```
+
+Runtime errors include the original `.zo` filename, line and column, including
+errors inside compiled imports. The interpreter preserves the same positions in
+its AST cache. LTO requires the same C toolchain used to build `libzoxrt_lto.a`;
+it is optional because compilation takes longer and gains depend on the workload.
 
 The generated C is the evaluator unrolled, so a compiled program behaves like
 `./zox script.zo` (same output and exit status), including value semantics and
@@ -84,12 +102,13 @@ compiled into the binary, which therefore does not need them at run time. Native
 `lib/*.so` modules are still loaded with `dlopen`, from the same paths as the
 interpreter.
 
-Compiled programs run roughly 2x to 14x faster than the interpreter on the
-benchmarks in [`COMPILER_PLAN.md`](COMPILER_PLAN.md) (locals live in C
+Earlier measurements showed compiled programs running roughly 2x to 14x faster
+than the interpreter on the benchmarks in [`COMPILER_PLAN.md`](COMPILER_PLAN.md) (locals live in C
 variables, operators are inline, calls to top-level functions are direct), with
 the same memory use. The plan also lists what is still open. Requires Linux and a C compiler
 (`CC`, default `cc`). `zoxc` finds `libzoxrt.a` next to itself, in `../lib/zox`,
-or in `$ZOX_RUNTIME_DIR`.
+or in `$ZOX_RUNTIME_DIR`. Runtime headers are read from `src/` in a checkout,
+or from the runtime directory in an installed copy.
 
 ## Language
 
@@ -314,19 +333,24 @@ source -> lexer -> parser -> AST -> evaluator -> RuntimeVal
 
 Main areas:
 
+All C sources and headers live in `src/`. Dynamic module sources are in
+`src/lib/`; their compiled `.so` files and the pure Zox libraries stay in `lib/`.
+Build commands run from the repository root, where `zox` and `zoxc` are produced.
+
 | Area | Files |
 |---|---|
-| Lexer | `lexer.c`, `lexer.h` |
-| Parser | `parser/*.c`, `parser/parser_internal.h`, `parser.h` |
-| AST | `ast/*.c`, `ast.h` |
-| Evaluator | `eval/*.c`, `eval/eval_internal.h`, `eval.h` |
-| Compiler | `zoxc.c`, `codegen/*.c`, `codegen.h`, `zox_rt.c`, `zox_rt.h` |
-| Runtime values | `values.c`, `values.h` |
-| Environment | `env.c`, `env.h` |
-| Builtins | `builtins.c`, `builtins.h` |
-| Native modules | `native_modules.c`, `native_modules/*.c` |
-| Dynamic module API | `zox_module.h` |
-| Allocation | `malloc_safe.c`, `malloc_safe.h`, `zox_alloc.c`, `zox_alloc.h` |
+| Lexer | `src/lexer.c`, `src/lexer.h` |
+| Parser | `src/parser/*.c`, `src/parser/parser_internal.h`, `src/parser.h` |
+| AST | `src/ast/*.c`, `src/ast.h` |
+| Evaluator | `src/eval/*.c`, `src/eval/eval_internal.h`, `src/eval.h` |
+| Compiler | `src/zoxc.c`, `src/codegen/*.c`, `src/codegen.h`, `src/zox_rt.c`, `src/zox_rt.h` |
+| Runtime values | `src/values.c`, `src/values.h` |
+| Environment | `src/env.c`, `src/env.h` |
+| Builtins | `src/builtins.c`, `src/builtins.h` |
+| Native modules | `src/native_modules.c`, `src/native_modules/*.c` |
+| Dynamic module implementations | `src/lib/*.c` |
+| Dynamic module API | `src/zox_module.h` |
+| Allocation | `src/malloc_safe.c`, `src/malloc_safe.h`, `src/zox_alloc.c`, `src/zox_alloc.h` |
 
 Runtime ownership:
 

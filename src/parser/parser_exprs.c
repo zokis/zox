@@ -14,7 +14,7 @@ Expr *parse_logical_or(Parser *parser) {
     char *operator = eat(parser).value;
     Expr *right = parse_logical_and(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, operator);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, operator), token);
   }
   return left;
 }
@@ -28,7 +28,7 @@ Expr *parse_logical_and(Parser *parser) {
     char *operator = eat(parser).value;
     Expr *right = parse_equality(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, operator);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, operator), token);
   }
   return left;
 }
@@ -42,7 +42,7 @@ Expr *parse_equality(Parser *parser) {
     char *operator = eat(parser).value;
     Expr *right = parse_comparison(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, operator);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, operator), token);
   }
   return left;
 }
@@ -61,7 +61,7 @@ Expr *parse_comparison(Parser *parser) {
     eat(parser);
     Expr *right = parse_additive_expr(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, op);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, op), token);
   }
   return left;
 }
@@ -73,7 +73,7 @@ Expr *parse_unary_expr(Parser *parser) {
        (strcmp(token.value, "-") == 0 || strcmp(token.value, "+") == 0))) {
     char *operator = eat(parser).value;
     Expr *expr = parse_unary_expr(parser);
-    return (Expr *)create_unary_expr(operator, expr);
+    return (Expr *)parser_locate((Stmt *)create_unary_expr(operator, expr), token);
   }
   return parse_primary_expr(parser);
 }
@@ -93,7 +93,7 @@ Expr *parse_additive_expr(Parser *parser) {
     eat(parser);
     Expr *right = parse_bitwise_expr(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, op);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, op), token);
   }
   return left;
 }
@@ -114,7 +114,7 @@ Expr *parse_bitwise_expr(Parser *parser) {
       eat(parser);
       Expr *right = parse_multiplicative_expr(parser);
       if (!right) { free_expr(left); return NULL; }
-      left = (Expr *)create_binary_expr(left, right, op);
+      left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, op), token);
     } else {
       break;
     }
@@ -139,7 +139,7 @@ Expr *parse_multiplicative_expr(Parser *parser) {
     eat(parser);
     Expr *right = (Expr *)parse_unary_expr(parser);
     if (!right) { free_expr(left); return NULL; }
-    left = (Expr *)create_binary_expr(left, right, op);
+    left = (Expr *)parser_locate((Stmt *)create_binary_expr(left, right, op), token);
   }
   return left;
 }
@@ -250,8 +250,9 @@ Expr *parse_member_expr(Parser *parser, Expr *object) {
 }
 
 Expr *parse_identifier_expr(Parser *parser) {
-  const char *varname = eat(parser).value;
-  Expr *identifier = (Expr *)create_identifier(varname);
+  Token start_token = eat(parser);
+  const char *varname = start_token.value;
+  Expr *identifier = (Expr *)parser_locate((Stmt *)create_identifier(varname), start_token);
 
   while (1) {
     if (at(parser).type == EqualsTk) {
@@ -317,11 +318,12 @@ Expr *parse_identifier_expr(Parser *parser) {
     } else {
       break;
     }
+    parser_locate((Stmt *)identifier, start_token);
   }
   return identifier;
 }
 
-Expr *parse_primary_expr(Parser *parser) {
+static Expr *parse_primary_value(Parser *parser) {
   ZoxTokenType tk = at(parser).type;
 
   switch (tk) {
@@ -443,4 +445,11 @@ Expr *parse_match_expr(Parser *parser) {
 
   expect(parser, CloseBraceTk, "Expected '}' to end match expression.");
   return (Expr *)create_match_expr(target, cases, case_count);
+}
+
+Expr *parse_primary_expr(Parser *parser) {
+  Token start = at(parser);
+  Expr *expr = parse_primary_value(parser);
+  if (expr && !expr->stmt.line) parser_locate((Stmt *)expr, start);
+  return expr;
 }

@@ -54,6 +54,7 @@ typedef struct {
   FILE *decls;  /* prototypes and static data, ahead of every function */
   FILE *funcs;  /* finished function definitions */
   int   indent;
+  Stmt *node; /* current expression for runtime diagnostics */
   Scope *scope;
   int   next_id;
   NameInfo *names;
@@ -100,6 +101,7 @@ NameInfo *an_find_name(Codegen *cg, const char *name);
 
 /* core.c */
 void  cg_line(Codegen *cg, const char *fmt, ...);
+void  cg_location(Codegen *cg, Stmt *node);
 void  cg_open(Codegen *cg);  /* "{" and indent */
 void  cg_close(Codegen *cg); /* dedent and "}" */
 int   cg_id(Codegen *cg);

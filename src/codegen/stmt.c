@@ -11,7 +11,9 @@ void gen_block(Codegen *cg, Stmt **body, size_t body_count, int result, BlockKin
   if (result >= 0) cg_line(cg, "t%d = (RuntimeVal *)MK_NIL();", result);
   if (body_count == 0) return;
 
-  int wrap = 0;
+  /* A signal may already be pending after evaluating call arguments. Check
+     the first statement even when it cannot produce a signal itself. */
+  int wrap = kind == BLOCK_FUNC || body_count > 1;
   for (size_t i = 0; i < body_count; i++) {
     if (an_has_signal(body[i])) wrap = 1;
   }
@@ -26,7 +28,7 @@ void gen_block(Codegen *cg, Stmt **body, size_t body_count, int result, BlockKin
     int t = gen_expr(cg, (Expr *)body[i], want);
     if (want) cg_line(cg, "t%d = t%d;", result, t);
     cg_close(cg);
-    if (!an_has_signal(body[i])) continue;
+    if (i > 0 && !an_has_signal(body[i])) continue;
     if (kind == BLOCK_FUNC) cg_line(cg, "if (zrt_fn_cf(&t%d)) break;", result);
     else if (!last)         cg_line(cg, "if (zrt_block_cf()) break;");
   }
@@ -61,9 +63,11 @@ static char *gen_test(Codegen *cg, Expr *cond, const char *message) {
     BinaryExpr *bin = (BinaryExpr *)cond;
     Opnd a = gen_opnd(cg, bin->left, an_is_pure((Stmt *)bin->right));
     Opnd b = gen_opnd(cg, bin->right, 1);
+    cg_location(cg, (Stmt *)cond);
     snprintf(test, 256, "zrt_test_%s(%s, %s, %d, %d, %s)", cmp, a.code, b.code, a.owned, b.owned, msg);
   } else {
     Opnd a = gen_opnd(cg, cond, 1);
+    cg_location(cg, cg->node);
     snprintf(test, 256, "zrt_cond(%s, %d, %s)", a.code, a.owned, msg);
   }
   free(msg);
@@ -111,13 +115,6 @@ int gen_if(Codegen *cg, IfExpr *node, int want) {
   return result;
 }
 
-static int body_has_signal(Stmt **body, size_t count) {
-  for (size_t i = 0; i < count; i++) {
-    if (an_has_signal(body[i])) return 1;
-  }
-  return 0;
-}
-
 /* One pass of a loop body, in a scope of its own. */
 static void gen_loop_body(Codegen *cg, Stmt **body, size_t body_count, int result,
                           const char *scope_name) {
@@ -128,7 +125,7 @@ static void gen_loop_body(Codegen *cg, Stmt **body, size_t body_count, int resul
   gen_block(cg, body, body_count, result, BLOCK_PLAIN);
   cg_scope_cleanup(cg, sc, sc->nvars);
   cg_pop_scope(cg);
-  if (body_has_signal(body, body_count)) cg_line(cg, "if (zrt_loop_cf()) break;");
+  cg_line(cg, "if (zrt_loop_cf()) break;");
 }
 
 int gen_while(Codegen *cg, WhileExpr *node, int want) {
@@ -184,19 +181,18 @@ int gen_for(Codegen *cg, ForExpr *node, int want) {
 }
 
 int gen_scoped_block(Codegen *cg, ScopedBlockExpr *node, int want) {
-  /* The block catches `_>>` even when its value is not used. */
-  int caught = body_has_signal(node->body, node->body_count);
-  int result = (want || caught) ? cg_id(cg) : -1;
+  /* Even an empty block catches an incoming `_>>`, including when unused. */
+  int result = cg_id(cg);
 
-  if (result >= 0) cg_line(cg, "RuntimeVal *t%d;", result);
+  cg_line(cg, "RuntimeVal *t%d;", result);
   cg_open(cg);
   Scope *sc = cg_push_scope(cg, an_needs_env_list(node->body, node->body_count), "block_env");
   gen_block(cg, node->body, node->body_count, result, BLOCK_PLAIN);
-  if (caught) cg_line(cg, "zrt_block_catch(&t%d);", result);
+  cg_line(cg, "zrt_block_catch(&t%d);", result);
   cg_scope_cleanup(cg, sc, sc->nvars);
   cg_pop_scope(cg);
   cg_close(cg);
-  if (result >= 0 && !want) {
+  if (!want) {
     cg_line(cg, "zrt_release(t%d);", result);
     return -1;
   }
@@ -328,6 +324,8 @@ int gen_func_def(Codegen *cg, FuncDef *node, int top_level, int want) {
   /* Names resolve against this function alone: what it does not declare is
      looked up at run time in its closure environment. */
   cg->scope = NULL;
+  cg_line(cg, "ErrorCursor zcaller = error_cursor;");
+  cg_location(cg, (Stmt *)node);
   cg_line(cg, "(void)e%d;", ce);
   cg_line(cg, "RuntimeVal *t%d;", result);
   if (is_static) {
@@ -352,6 +350,7 @@ int gen_func_def(Codegen *cg, FuncDef *node, int top_level, int want) {
     gen_block(cg, node->body, node->body_count, result, BLOCK_FUNC);
     cg_line(cg, "free_environment(e%d);", env);
   }
+  cg_line(cg, "error_cursor = zcaller;");
   cg_line(cg, "return t%d;", result);
   if (cg->top_lazy && cg->top_used) {
     fprintf(cg->hoist, "  Environment *zt%d = zrt_top(e%d);\n", fn, ce);

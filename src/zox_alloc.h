@@ -9,7 +9,6 @@
 #include <stdio.h>
 
 typedef enum {
-  ZOX_ALLOC_NUMBER,
   ZOX_ALLOC_STRING,
   ZOX_ALLOC_LIST,
   ZOX_ALLOC_DICT,

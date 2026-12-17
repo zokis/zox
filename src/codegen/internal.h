@@ -4,10 +4,10 @@
 #include "../codegen.h"
 
 /* The generated C is the evaluator unrolled (see zox_rt.h). Conventions:
-     tN  RuntimeVal *   value of an expression, owned by the generated code
-     vN  RuntimeVal *   a variable that lives in a C local
+     tN  ZoxVal         value of an expression, owned by the generated code
+     vN  ZoxVal         a variable that lives in a C local
      eN  Environment *  a scope that is a real Environment
-     sN  RuntimeVal **  a place being written
+     sN  ZoxVal *       a place being written
    gen_expr() emits the code for an expression and returns the number of the
    temporary holding its value, or -1 when the value is not wanted.
 
@@ -34,13 +34,16 @@ typedef struct Scope {
 
 typedef struct {
   char  *name;
-  int    decls;       /* declarations of this name anywhere in the program */
-  int    assigned;    /* `name = ...` anywhere in the program */
-  int    is_top_fn;   /* defined by a function statement of the program body */
-  int    generated;   /* its definition has been generated */
+  int    decls;          /* declarations of this name anywhere in the program */
+  int    assigned;       /* `name = ...` anywhere in the program */
+  int    is_top_fn;      /* defined by a function statement of the program body */
+  int    is_top_type;    /* defined by a top-level type statement in unit 0 */
+  int    needs_def_flag; /* guarded forward call emitted; track definition at run time */
   int    fn_id;
+  int    type_id;        /* zty_<type_id> static slot for top-level type */
   size_t param_count;
-  int    def_index;   /* statement of the program body that defines it */
+  size_t field_count;
+  int    def_index;      /* statement of the program body that defines it */
 } NameInfo;
 
 typedef struct ModUnit {
@@ -68,7 +71,14 @@ typedef struct {
   struct ModUnit *mods; /* unit 0 is the program; the rest are imported .zo modules */
   size_t nmods, mods_cap;
   int   unit;
+  int   in_fn;     /* nesting depth of functions being generated (0 = top level) */
   int   self_fn;   /* index in names of the global function being generated */
+  /* Direct return target for the innermost function or scoped block. */
+  int    ret_label; /* label id for zret_<ret_label>, or -1 when none */
+  int    ret_var;   /* t<ret_var> receiving the returned value */
+  Scope *ret_scope; /* scope cleaned up at zret_<ret_label> (not before goto) */
+  int    ret_used;  /* nonzero if any goto zret_<ret_label> was emitted */
+  int    ret_ok;    /* nonzero only in statement positions with no live outer temps */
 } Codegen;
 
 typedef enum {
@@ -94,8 +104,10 @@ typedef void (*ChildFn)(Stmt *child, ChildKind kind, void *data);
 void an_each_child(Stmt *n, ChildFn fn, void *data);
 int  an_needs_env(Stmt *n, int unsafe);
 int  an_needs_env_list(Stmt **list, size_t count);
+int  an_writes_outer(FuncDef *node);
 int  an_has_signal(Stmt *n);
 int  an_is_pure(Stmt *n);
+int  an_stmt_cannot_call(Stmt *n);
 void an_collect_names(Codegen *cg, Program *program);
 NameInfo *an_find_name(Codegen *cg, const char *name);
 
@@ -120,13 +132,13 @@ int   cg_module_index(Codegen *cg, const char *module_name);
 
 /* stmt.c */
 void gen_block(Codegen *cg, Stmt **body, size_t body_count, int result, BlockKind kind);
-int  gen_if(Codegen *cg, IfExpr *node, int want);
-int  gen_while(Codegen *cg, WhileExpr *node, int want);
-int  gen_for(Codegen *cg, ForExpr *node, int want);
+int  gen_if(Codegen *cg, IfExpr *node, int want, int ret_ok);
+int  gen_while(Codegen *cg, WhileExpr *node, int want, int ret_ok);
+int  gen_for(Codegen *cg, ForExpr *node, int want, int ret_ok);
 int  gen_scoped_block(Codegen *cg, ScopedBlockExpr *node, int want);
 int  gen_match(Codegen *cg, MatchExpr *node, int want);
 int  gen_func_def(Codegen *cg, FuncDef *node, int top_level, int want);
-int  gen_type_declaration(Codegen *cg, TypeDeclaration *node, int want);
+int  gen_type_declaration(Codegen *cg, TypeDeclaration *node, int top_level, int want);
 int  gen_import(Codegen *cg, ImportStmt *node, int want);
 
 /* expr.c */

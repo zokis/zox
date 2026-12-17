@@ -2,69 +2,67 @@
 #include "eval_internal.h"
 
 /* Lightweight break/continue/return propagation without longjmp. */
-ControlFlowKind cf_signal    = CF_NONE;
-RuntimeVal     *cf_return_val = NULL;
+ControlFlowKind cf_signal     = CF_NONE;
+ZoxVal          cf_return_val = ZOX_EMPTY_INIT;
 
-void cf_set_return(RuntimeVal *val) {
+void cf_set_return(ZoxVal val) {
   cf_signal = CF_RETURN;
-  if (cf_return_val) release(cf_return_val);
+  release(cf_return_val);
   cf_return_val = val;
 }
 
-RuntimeVal *cf_take_return_val(void) {
-  RuntimeVal *v = cf_return_val ? cf_return_val : (RuntimeVal *)MK_NIL();
-  cf_return_val = NULL;
+ZoxVal cf_take_return_val(void) {
+  ZoxVal v = zox_is_empty(cf_return_val) ? MK_NIL() : cf_return_val;
+  cf_return_val = ZOX_EMPTY;
   return v;
 }
 
-RuntimeVal *eval_program(Program *program, Environment *env) {
+ZoxVal eval_program(Program *program, Environment *env) {
   if (program->body_count == 0) {
-    return (RuntimeVal *)MK_NIL();
+    return MK_NIL();
   }
   ErrorCursor caller = error_cursor;
   error_cursor.file = program->source_name;
-  RuntimeVal *lastEvaluated = NULL;
+  ZoxVal lastEvaluated = ZOX_EMPTY;
   for (size_t i = 0; i < program->body_count; i++) {
-    RuntimeVal *result = evaluate(program->body[i], env);
-    RuntimeVal *old = lastEvaluated;
+    ZoxVal result = evaluate(program->body[i], env);
+    ZoxVal old = lastEvaluated;
     lastEvaluated = result;
-    if (old != NULL) {
-      release(old);
-    }
+    release(old);
   }
   error_cursor = caller;
   return lastEvaluated;
 }
 
-static RuntimeVal *eval_append_node(BinaryExpr *binop, Environment *env) {
-  RuntimeVal *lhs, *rhs;
+static ZoxVal eval_append_node(BinaryExpr *binop, Environment *env) {
+  ZoxVal lhs, rhs;
   if (is_lvalue_expr(binop->left)) {
     /* `xs << v` appends in place to the variable (or element) xs names. */
     rhs = evaluate(&(binop->right->stmt), env);
-    RuntimeVal **slot = resolve_slot(binop->left, env);
-    if ((*slot)->type == LIST_T) slot_make_unique(slot);
+    ZoxVal *slot = resolve_slot(binop->left, env);
+    if (zox_is_list(*slot)) slot_make_unique(slot);
     lhs = *slot;
     retain(lhs);
   } else {
     lhs = evaluate(&(binop->left->stmt), env);
     rhs = evaluate(&(binop->right->stmt), env);
-    if (lhs->type == LIST_T) slot_make_unique(&lhs);
+    if (zox_is_list(lhs)) slot_make_unique(&lhs);
   }
-  RuntimeVal *result = eval_binary_expr_evaluated(lhs, rhs, binop->operator);
+  ZoxVal result = eval_binary_expr_evaluated(lhs, rhs, binop->operator);
   release(lhs);
   release(rhs);
   return result;
 }
 
-static RuntimeVal *eval_binary_node(BinaryExpr *binop, Environment *env) {
+static ZoxVal eval_binary_node(BinaryExpr *binop, Environment *env) {
   if (!strcmp(binop->operator, "<<")) return eval_append_node(binop, env);
 
-  RuntimeVal *lhs = evaluate(&(binop->left->stmt), env);
-  RuntimeVal *rhs = evaluate(&(binop->right->stmt), env);
-  RuntimeVal *result = NULL;
+  ZoxVal lhs = evaluate(&(binop->left->stmt), env);
+  ZoxVal rhs = evaluate(&(binop->right->stmt), env);
+  ZoxVal result;
   /* A temporary nobody else holds can absorb the right side instead of copying. */
-  if (lhs->ref_count == 1 && lhs->type == rhs->type && !strcmp(binop->operator, "+") &&
-      (lhs->type == LIST_T || lhs->type == DICT_T)) {
+  if (zox_is_unique_obj(lhs) && zox_type(lhs) == zox_type(rhs) && !strcmp(binop->operator, "+") &&
+      (zox_is_list(lhs) || zox_is_dict(lhs))) {
     result = eval_concat_into_owned(lhs, rhs);
   } else {
     result = eval_binary_expr_evaluated(lhs, rhs, binop->operator);
@@ -74,40 +72,40 @@ static RuntimeVal *eval_binary_node(BinaryExpr *binop, Environment *env) {
   return result;
 }
 
-static RuntimeVal *eval_return_node(ReturnStmt *ret, Environment *env) {
-  RuntimeVal *val = ret->value ? evaluate(&(ret->value->stmt), env) : (RuntimeVal *)MK_NIL();
+static ZoxVal eval_return_node(ReturnStmt *ret, Environment *env) {
+  ZoxVal val = ret->value ? evaluate(&(ret->value->stmt), env) : MK_NIL();
   cf_set_return(val);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
-static RuntimeVal *eval_result_return_node(ReturnStmt *ret, Environment *env, const char *key) {
-  RuntimeVal *val = ret->value ? evaluate(&(ret->value->stmt), env) : (RuntimeVal *)MK_NIL();
+static ZoxVal eval_result_return_node(ReturnStmt *ret, Environment *env, const char *key) {
+  ZoxVal val = ret->value ? evaluate(&(ret->value->stmt), env) : MK_NIL();
   DictVal *res = MK_DICT(1);
   dict_set_val(res, key, val);
-  cf_set_return((RuntimeVal *)res);
+  cf_set_return(ZOX_OBJ(res));
   release(val);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
-static RuntimeVal *eval_unwrap_node(UnwrapExpr *u, Environment *env) {
-  RuntimeVal *val = evaluate(&(u->expr->stmt), env);
-  if (val->type != DICT_T) error("Unwrap operator !? expects a result dictionary {ok: v} or {err: v}.");
-  DictVal *d = (DictVal *)val;
-  RuntimeVal *err_val = dict_get_val(d, "err");
-  if (err_val) {
+static ZoxVal eval_unwrap_node(UnwrapExpr *u, Environment *env) {
+  ZoxVal val = evaluate(&(u->expr->stmt), env);
+  if (!zox_is_dict(val)) error("Unwrap operator !? expects a result dictionary {ok: v} or {err: v}.");
+  DictVal *d = zox_as_dict(val);
+  ZoxVal err_val = dict_get_val(d, "err");
+  if (!zox_is_empty(err_val)) {
     /* Propagate early return: the value IS the result dict. */
     cf_set_return(val);
     release(err_val);
-    return (RuntimeVal *)MK_NIL();
+    return MK_NIL();
   }
-  RuntimeVal *ok_val = dict_get_val(d, "ok");
-  if (!ok_val) error("Unwrap operator !? expects a result dictionary with 'ok' or 'err' key.");
+  ZoxVal ok_val = dict_get_val(d, "ok");
+  if (zox_is_empty(ok_val)) error("Unwrap operator !? expects a result dictionary with 'ok' or 'err' key.");
   release(val); /* dict_get_val already gave us our own reference */
   return ok_val; /* caller takes ownership */
 }
 
-RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
-  RuntimeVal *result = NULL;
+ZoxVal evaluate(Stmt *astNode, Environment *env) {
+  ZoxVal result = ZOX_EMPTY;
   ErrorCursor caller = error_cursor;
   if (astNode->line > 0) {
     error_cursor.line = astNode->line;
@@ -119,13 +117,13 @@ RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
     result = eval_program((Program *)astNode, env);
     break;
   case BooleanLiteralAst:
-    result = (RuntimeVal *)MK_BOOL(((BooleanLiteral *)astNode)->value);
+    result = MK_BOOL(((BooleanLiteral *)astNode)->value);
     break;
   case NilAst:
-    result = (RuntimeVal *)MK_NIL();
+    result = MK_NIL();
     break;
   case NumericLiteralAst:
-    result = (RuntimeVal *)MK_NUMBER(((NumericLiteral *)astNode)->value);
+    result = MK_NUMBER(((NumericLiteral *)astNode)->value);
     break;
   case IdentifierAst:
     result = eval_identifier_expr((Identifier *)astNode, env);
@@ -204,11 +202,11 @@ RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
     break;
   case BreakAst:
     cf_signal = CF_BREAK;
-    result = (RuntimeVal *)MK_NIL();
+    result = MK_NIL();
     break;
   case ContinueAst:
     cf_signal = CF_CONTINUE;
-    result = (RuntimeVal *)MK_NIL();
+    result = MK_NIL();
     break;
   case ReturnAst:
     result = eval_return_node((ReturnStmt *)astNode, env);
@@ -227,4 +225,3 @@ RuntimeVal *evaluate(Stmt *astNode, Environment *env) {
   error_cursor = caller;
   return result;
 }
-

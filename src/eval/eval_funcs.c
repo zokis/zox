@@ -1,18 +1,18 @@
 /* Function calls, variables, assignments. */
 #include "eval_internal.h"
 
-RuntimeVal *eval_var_expr(VarDeclaration *var, Environment *env) {
-  RuntimeVal *value = evaluate(&(var->value->stmt), env);
+ZoxVal eval_var_expr(VarDeclaration *var, Environment *env) {
+  ZoxVal value = evaluate(&(var->value->stmt), env);
   declare_var(env, var->varname, value);
   return value;
 }
 
-RuntimeVal *eval_string_literal(StringLiteral *str_literal) {
-  return (RuntimeVal *)MK_STRING(str_literal->value);
+ZoxVal eval_string_literal(StringLiteral *str_literal) {
+  return ZOX_OBJ(MK_STRING(str_literal->value));
 }
 
-RuntimeVal *eval_assign_var_expr(AssignVar *var, Environment *env) {
-  RuntimeVal *value = evaluate(&(var->value->stmt), env);
+ZoxVal eval_assign_var_expr(AssignVar *var, Environment *env) {
+  ZoxVal value = evaluate(&(var->value->stmt), env);
   assign_var(env, var->varname, value);
   return value;
 }
@@ -37,30 +37,40 @@ int is_lvalue_expr(Expr *expr) {
 }
 
 static int eval_index_number(Expr *index, Environment *env) {
-  RuntimeVal *index_val = evaluate(&(index->stmt), env);
-  if (index_val->type != NUMBER_T) error("Index must be a number.\n");
-  int idx = (int)((NumberVal *)index_val)->value;
+  ZoxVal index_val = evaluate(&(index->stmt), env);
+  if (!zox_is_num(index_val)) error("Index must be a number.\n");
+  int idx = (int)zox_as_num(index_val);
   release(index_val);
   return idx;
 }
 
-static char *eval_dict_key_string(Expr *key_expr, Environment *env) {
-  RuntimeVal *key_val = evaluate(&(key_expr->stmt), env);
-  char *key = dict_key_to_string(key_val);
-  release(key_val);
-  if (key == NULL) error("Dict key must be convertible to a string.\n");
+static const char *eval_dict_key_borrowed(Expr *key_expr, Environment *env,
+                                          ZoxVal *key_val_out,
+                                          char **owned_key_out) {
+  ZoxVal key_val = evaluate(&(key_expr->stmt), env);
+  const char *key = dict_key_borrow(key_val, owned_key_out);
+  if (key == NULL) {
+    release(key_val);
+    error("Dict key must be convertible to a string.\n");
+  }
+  *key_val_out = key_val;
   return key;
 }
 
-RuntimeVal **indexed_slot(RuntimeVal *container, int idx) {
-  if (container->type == LIST_T) {
-    ListVal *list = (ListVal *)container;
+static void release_dict_key_borrowed(ZoxVal key_val, char *owned_key) {
+  if (owned_key) zox_free_buf(ZOX_BUF_DICT_KEY, owned_key);
+  release(key_val);
+}
+
+ZoxVal *indexed_slot(ZoxVal container, int idx) {
+  if (zox_is_list(container)) {
+    ListVal *list = zox_as_list(container);
     if (idx < 0) idx = (int)list->size + idx;
     if (idx < 0 || (size_t)idx >= list->size) error("List index out of bounds.\n");
     return &list->items[idx];
   }
-  if (container->type == STRUCT_T) {
-    StructVal *sv = (StructVal *)container;
+  if (zox_is_struct(container)) {
+    StructVal *sv = zox_as_struct(container);
     if (idx < 0 || (size_t)idx >= sv->type_def->field_count) error("Struct index out of bounds.");
     return &sv->values[idx];
   }
@@ -68,9 +78,9 @@ RuntimeVal **indexed_slot(RuntimeVal *container, int idx) {
   return NULL;
 }
 
-RuntimeVal **member_slot(RuntimeVal *object, const char *member) {
-  if (object->type != STRUCT_T) error("Attempted to assign member of a non-struct value.");
-  StructVal *sv = (StructVal *)object;
+ZoxVal *member_slot(ZoxVal object, const char *member) {
+  if (!zox_is_struct(object)) error("Attempted to assign member of a non-struct value.");
+  StructVal *sv = zox_as_struct(object);
   for (size_t i = 0; i < sv->type_def->field_count; i++) {
     if (strcmp(sv->type_def->fields[i], member) == 0) return &sv->values[i];
   }
@@ -84,7 +94,7 @@ RuntimeVal **member_slot(RuntimeVal *object, const char *member) {
 /* Only valid when is_lvalue_expr(expr). Index and key expressions are evaluated
    before any slot is taken, so the returned pointer stays valid until the
    caller evaluates something else. */
-RuntimeVal **resolve_slot(Expr *expr, Environment *env) {
+ZoxVal *resolve_slot(Expr *expr, Environment *env) {
   switch (expr->stmt.kind) {
     case IdentifierAst:
       return lookup_slot_mut(env, ((Identifier *)expr)->symbol);
@@ -95,11 +105,16 @@ RuntimeVal **resolve_slot(Expr *expr, Environment *env) {
     }
     case DictKeyAst: {
       DictKey *dk = (DictKey *)expr;
-      char *key = eval_dict_key_string(dk->key, env);
-      RuntimeVal *dict = resolve_mut(dk->dict, env);
-      if (dict->type != DICT_T) error("Attempted to key a non-dict value.\n");
-      Entry *entry = dict_find_entry((DictVal *)dict, key);
-      zox_free_buf(ZOX_BUF_DICT_KEY, key);
+      ZoxVal key_val = ZOX_EMPTY;
+      char *owned_key = NULL;
+      const char *key = eval_dict_key_borrowed(dk->key, env, &key_val, &owned_key);
+      ZoxVal dict = resolve_mut(dk->dict, env);
+      if (!zox_is_dict(dict)) {
+        release_dict_key_borrowed(key_val, owned_key);
+        error("Attempted to key a non-dict value.\n");
+      }
+      Entry *entry = dict_find_entry(zox_as_dict(dict), key);
+      release_dict_key_borrowed(key_val, owned_key);
       if (entry == NULL) error("Dict key not found in assignment target.\n");
       return &entry->value;
     }
@@ -114,99 +129,110 @@ RuntimeVal **resolve_slot(Expr *expr, Environment *env) {
 }
 
 /* The container at `expr`, uniquely owned and safe to write into (borrowed). */
-RuntimeVal *resolve_mut(Expr *expr, Environment *env) {
-  RuntimeVal **slot = resolve_slot(expr, env);
+ZoxVal resolve_mut(Expr *expr, Environment *env) {
+  ZoxVal *slot = resolve_slot(expr, env);
   slot_make_unique(slot);
   return *slot;
 }
 
 /* Container for a write target that may or may not be a place. A non-place
    (e.g. a call result) is evaluated into *tmp, which the caller releases. */
-static RuntimeVal *writable_target(Expr *target, Environment *env, RuntimeVal **tmp) {
-  *tmp = NULL;
+static ZoxVal writable_target(Expr *target, Environment *env, ZoxVal *tmp) {
+  *tmp = ZOX_EMPTY;
   if (is_lvalue_expr(target)) return resolve_mut(target, env);
   *tmp = evaluate(&(target->stmt), env);
   slot_make_unique(tmp);
   return *tmp;
 }
 
-void store_in_slot(RuntimeVal **slot, RuntimeVal *value) {
+void store_in_slot(ZoxVal *slot, ZoxVal value) {
   retain(value);
   release(*slot);
   *slot = value;
 }
 
-RuntimeVal *eval_assign_list_var_expr(AssignListVar *var, Environment *env) {
-  RuntimeVal *value = evaluate(&(var->value->stmt), env);
+ZoxVal eval_assign_list_var_expr(AssignListVar *var, Environment *env) {
+  ZoxVal value = evaluate(&(var->value->stmt), env);
   int idx = eval_index_number(var->index, env);
-  RuntimeVal **target = lookup_slot_mut(env, var->varname);
+  ZoxVal *target = lookup_slot_mut(env, var->varname);
   slot_make_unique(target);
   store_in_slot(indexed_slot(*target, idx), value);
   return value;
 }
 
-RuntimeVal *eval_assign_dict_var_expr(AssignDictVar *var, Environment *env) {
-  RuntimeVal *value = evaluate(&(var->value->stmt), env);
-  char *key = eval_dict_key_string(var->key, env);
-  RuntimeVal **target = lookup_slot_mut(env, var->varname);
-  if ((*target)->type != DICT_T) error("Target is not a dictionary.\n");
+ZoxVal eval_assign_dict_var_expr(AssignDictVar *var, Environment *env) {
+  ZoxVal value = evaluate(&(var->value->stmt), env);
+  ZoxVal key_val = ZOX_EMPTY;
+  char *owned_key = NULL;
+  const char *key = eval_dict_key_borrowed(var->key, env, &key_val, &owned_key);
+  ZoxVal *target = lookup_slot_mut(env, var->varname);
+  if (!zox_is_dict(*target)) {
+    release_dict_key_borrowed(key_val, owned_key);
+    error("Target is not a dictionary.\n");
+  }
   slot_make_unique(target);
-  dict_set_val((DictVal *)*target, key, value);
-  zox_free_buf(ZOX_BUF_DICT_KEY, key);
+  dict_set_val(zox_as_dict(*target), key, value);
+  release_dict_key_borrowed(key_val, owned_key);
   return value;
 }
 
-RuntimeVal *eval_assign_list_expr(AssignListExpr *node, Environment *env) {
-  RuntimeVal *value = evaluate(&(node->value->stmt), env);
+ZoxVal eval_assign_list_expr(AssignListExpr *node, Environment *env) {
+  ZoxVal value = evaluate(&(node->value->stmt), env);
   int idx = eval_index_number(node->index, env);
-  RuntimeVal *tmp;
-  RuntimeVal *target = writable_target(node->target, env, &tmp);
-  if (target->type != LIST_T && target->type != STRUCT_T)
+  ZoxVal tmp;
+  ZoxVal target = writable_target(node->target, env, &tmp);
+  if (!zox_is_list(target) && !zox_is_struct(target))
     error("Attempted to index-assign a non-collection value.\n");
   store_in_slot(indexed_slot(target, idx), value);
   release(tmp);
   return value;
 }
 
-RuntimeVal *eval_assign_dict_expr(AssignDictExpr *node, Environment *env) {
-  RuntimeVal *value = evaluate(&(node->value->stmt), env);
-  char *key = eval_dict_key_string(node->key, env);
-  RuntimeVal *tmp;
-  RuntimeVal *target = writable_target(node->target, env, &tmp);
-  if (target->type != DICT_T) error("Attempted to key-assign a non-dict value.\n");
-  dict_set_val((DictVal *)target, key, value);
-  zox_free_buf(ZOX_BUF_DICT_KEY, key);
+ZoxVal eval_assign_dict_expr(AssignDictExpr *node, Environment *env) {
+  ZoxVal value = evaluate(&(node->value->stmt), env);
+  ZoxVal key_val = ZOX_EMPTY;
+  char *owned_key = NULL;
+  const char *key = eval_dict_key_borrowed(node->key, env, &key_val, &owned_key);
+  ZoxVal tmp;
+  ZoxVal target = writable_target(node->target, env, &tmp);
+  if (!zox_is_dict(target)) {
+    release_dict_key_borrowed(key_val, owned_key);
+    error("Attempted to key-assign a non-dict value.\n");
+  }
+  dict_set_val(zox_as_dict(target), key, value);
+  release_dict_key_borrowed(key_val, owned_key);
   release(tmp);
   return value;
 }
 
-RuntimeVal *eval_assign_member_expr(AssignMemberExpr *node, Environment *env) {
-  RuntimeVal *value = evaluate(&(node->value->stmt), env);
-  RuntimeVal *tmp;
-  RuntimeVal *target = writable_target(node->object, env, &tmp);
+ZoxVal eval_assign_member_expr(AssignMemberExpr *node, Environment *env) {
+  ZoxVal value = evaluate(&(node->value->stmt), env);
+  ZoxVal tmp;
+  ZoxVal target = writable_target(node->object, env, &tmp);
   store_in_slot(member_slot(target, node->member), value);
   release(tmp);
   return value;
 }
 
-RuntimeVal *eval_identifier_expr(Identifier *ident, Environment *env) {
-  RuntimeVal *val = lookup_var(env, ident->symbol);
+ZoxVal eval_identifier_expr(Identifier *ident, Environment *env) {
+  ZoxVal val = lookup_var(env, ident->symbol);
   retain(val);
   return val;
 }
 
-RuntimeVal *eval_func_def(FuncDef *func_def, Environment *env) {
+ZoxVal eval_func_def(FuncDef *func_def, Environment *env) {
   FunctionVal *func_val = MK_FUNCTION(func_def->params, func_def->param_count,
                                       func_def->body, func_def->body_count, env, NULL);
   func_val->source_name = error_cursor.file;
   /* Lets a local function call itself; a capture never owns its function. */
-  capture_set_self(func_val->env, func_def->name, (RuntimeVal *)func_val);
-  declare_var(env, func_def->name, (RuntimeVal *)func_val);
-  return (RuntimeVal *)func_val;
+  capture_set_self(func_val->env, func_def->name, (ZoxObj *)func_val);
+  ZoxVal fv = ZOX_OBJ(func_val);
+  declare_var(env, func_def->name, fv);
+  return fv;
 }
 
 /* Args arrive ref+1; func_env keeps them after caller release. */
-RuntimeVal *eval_type_declaration(TypeDeclaration *type_decl, Environment *env) {
+ZoxVal eval_type_declaration(TypeDeclaration *type_decl, Environment *env) {
   /* Copy field names to avoid ownership issues if type_decl is freed */
   char **fields = zox_alloc_buf(
       ZOX_BUF_TYPE_FIELDS, sizeof(char *) * type_decl->field_count, "eval_type fields");
@@ -214,15 +240,19 @@ RuntimeVal *eval_type_declaration(TypeDeclaration *type_decl, Environment *env) 
     fields[i] = zox_strdup_buf(ZOX_BUF_STRING, type_decl->fields[i]);
   }
   TypeVal *tv = MK_TYPE(type_decl->name, fields, type_decl->field_count);
-  declare_var(env, tv->name, (RuntimeVal *)tv);
-  return (RuntimeVal *)tv;
+  ZoxVal val = ZOX_OBJ(tv);
+  declare_var(env, tv->name, val);
+  return val;
 }
 
 /* place_arg0: the builtin updates its first argument in place, so when that
    argument is a place it is resolved as one (after the other arguments). */
-static RuntimeVal **eval_call_args(CallExpr *call_expr, Environment *env, int place_arg0) {
-  RuntimeVal **args = zox_alloc_buf(
-      ZOX_BUF_TEMP, sizeof(RuntimeVal *) * call_expr->arg_count, "eval_call_expr args");
+static ZoxVal *eval_call_args(CallExpr *call_expr, Environment *env, int place_arg0,
+                              ZoxVal *inline_buf, size_t inline_cap) {
+  ZoxVal *args = call_expr->arg_count <= inline_cap
+      ? inline_buf
+      : zox_alloc_buf(ZOX_BUF_TEMP, sizeof(ZoxVal) * call_expr->arg_count,
+                      "eval_call_expr args");
   size_t first = 0;
   if (place_arg0 && call_expr->arg_count > 0 && is_lvalue_expr(call_expr->arguments[0])) {
     first = 1;
@@ -239,29 +269,29 @@ static RuntimeVal **eval_call_args(CallExpr *call_expr, Environment *env, int pl
   return args;
 }
 
-static void release_call_args(RuntimeVal **args, size_t arg_count) {
+static void release_call_args(ZoxVal *args, size_t arg_count, ZoxVal *inline_buf) {
   for (size_t i = 0; i < arg_count; i++) {
     release(args[i]);
   }
-  zox_free_buf(ZOX_BUF_TEMP, args);
+  if (args != inline_buf) zox_free_buf(ZOX_BUF_TEMP, args);
 }
 
-static RuntimeVal *eval_function_body(FunctionVal *func, Environment *func_env) {
-  RuntimeVal *lastEvaluated = (RuntimeVal *)MK_NIL();
+static ZoxVal eval_function_body(FunctionVal *func, Environment *func_env) {
+  ZoxVal lastEvaluated = MK_NIL();
   ErrorCursor caller = error_cursor;
   error_cursor.file = func->source_name;
 
   for (size_t i = 0; i < func->body_count; i++) {
-    RuntimeVal *tmp = evaluate(func->body[i], func_env);
+    ZoxVal tmp = evaluate(func->body[i], func_env);
     if (i < func->body_count - 1) {
       release(tmp);
     } else {
-      RuntimeVal *old = lastEvaluated;
+      ZoxVal old = lastEvaluated;
       lastEvaluated = tmp;
       release(old);
     }
     if (cf_signal == CF_RETURN) {
-      RuntimeVal *old = lastEvaluated;
+      ZoxVal old = lastEvaluated;
       lastEvaluated = cf_take_return_val();
       release(old);
       cf_signal = CF_NONE;
@@ -277,7 +307,7 @@ static RuntimeVal *eval_function_body(FunctionVal *func, Environment *func_env) 
 }
 
 static void bind_call_args(Environment *func_env, char **params,
-                           RuntimeVal **args, size_t arg_count, int retain_args) {
+                           ZoxVal *args, size_t arg_count, int retain_args) {
   for (size_t i = 0; i < arg_count; i++) {
     declare_var(func_env, params[i], args[i]);
     if (!retain_args) {
@@ -286,19 +316,19 @@ static void bind_call_args(Environment *func_env, char **params,
   }
 }
 
-RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env) {
-  RuntimeVal *callee = evaluate(&(call_expr->callee->stmt), env);
-  
-  if (callee->type == TYPE_T) {
-    TypeVal *type_def = (TypeVal *)callee;
+ZoxVal eval_call_expr(CallExpr *call_expr, Environment *env) {
+  ZoxVal callee = evaluate(&(call_expr->callee->stmt), env);
+
+  if (zox_is_type_def(callee)) {
+    TypeVal *type_def = zox_as_type(callee);
     if (call_expr->arg_count != type_def->field_count) {
       error("Struct constructor argument count mismatch.");
     }
-    RuntimeVal *inline_values[4];
-    RuntimeVal **values = type_def->field_count <= 4
+    ZoxVal inline_values[4];
+    ZoxVal *values = type_def->field_count <= 4
         ? inline_values
         : zox_alloc_buf(
-            ZOX_BUF_STRUCT_VALUES, sizeof(RuntimeVal *) * type_def->field_count, "struct values");
+            ZOX_BUF_STRUCT_VALUES, sizeof(ZoxVal) * type_def->field_count, "struct values");
     for (size_t i = 0; i < type_def->field_count; i++) {
       values[i] = evaluate(&(call_expr->arguments[i]->stmt), env);
     }
@@ -307,11 +337,11 @@ RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env) {
       zox_free_buf(ZOX_BUF_STRUCT_VALUES, values);
     }
     release(callee);
-    return (RuntimeVal *)sv;
+    return ZOX_OBJ(sv);
   }
 
-  if (callee->type != FUNCTION_T) error("Attempted to call a non-function value.\n");
-  FunctionVal *func = (FunctionVal *)callee;
+  if (!zox_is_func(callee)) error("Attempted to call a non-function value.\n");
+  FunctionVal *func = zox_as_func(callee);
 
   if (call_expr->arg_count != func->param_count) {
     char error_message[100];
@@ -321,36 +351,38 @@ RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env) {
     error(error_message);
   }
 
+  ZoxVal inline_args[4];
+
   if (func->compiled != NULL) {
-    RuntimeVal **args = eval_call_args(call_expr, env, 0);
-    RuntimeVal *result = func->compiled(func->env, args);
-    zox_free_buf(ZOX_BUF_TEMP, args);
+    ZoxVal *args = eval_call_args(call_expr, env, 0, inline_args, 4);
+    ZoxVal result = func->compiled(func->env, args);
+    if (args != inline_args) zox_free_buf(ZOX_BUF_TEMP, args);
     release(callee);
     return result;
   }
 
   if (func->builtin_func != NULL) {
-    RuntimeVal **args = eval_call_args(call_expr, env, func->mutates_arg0);
-    RuntimeVal *result = func->builtin_func(env, args, call_expr->arg_count);
+    ZoxVal *args = eval_call_args(call_expr, env, func->mutates_arg0, inline_args, 4);
+    ZoxVal result = func->builtin_func(env, args, call_expr->arg_count);
     release(callee);
-    release_call_args(args, call_expr->arg_count);
+    release_call_args(args, call_expr->arg_count, inline_args);
     return result;
   }
 
   Environment *func_env = create_environment(func->env, "func_env");
-  RuntimeVal **args = eval_call_args(call_expr, env, 0);
-  bind_call_args(func_env, func->params, args, func->param_count, 1);
-  release_call_args(args, call_expr->arg_count);
+  ZoxVal *args = eval_call_args(call_expr, env, 0, inline_args, 4);
+  bind_call_args(func_env, func->params, args, func->param_count, 0);
+  if (args != inline_args) zox_free_buf(ZOX_BUF_TEMP, args);
 
-  RuntimeVal *lastEvaluated = eval_function_body(func, func_env);
+  ZoxVal lastEvaluated = eval_function_body(func, func_env);
   free_environment(func_env);
   release(callee); /* kept alive for the whole call */
   return lastEvaluated;
 }
 
 /* Calls builtin or Zox FunctionVal with already-evaluated args. */
-RuntimeVal *zox_call_function(FunctionVal *func, Environment *env,
-                               RuntimeVal **args, size_t arg_count) {
+ZoxVal zox_call_function(FunctionVal *func, Environment *env,
+                         ZoxVal *args, size_t arg_count) {
   if (arg_count != func->param_count) {
     char msg[128];
     snprintf(msg, sizeof(msg),
@@ -369,17 +401,17 @@ RuntimeVal *zox_call_function(FunctionVal *func, Environment *env,
 
   Environment *func_env = create_environment(func->env, "func_env");
   bind_call_args(func_env, func->params, args, arg_count, 1);
-  RuntimeVal *result = eval_function_body(func, func_env);
+  ZoxVal result = eval_function_body(func, func_env);
   free_environment(func_env);
   return result;
 }
 
 /* zox_call_function, except that the caller's reference to every argument is
    handed over: nothing but the callee's frame holds them while the body runs. */
-RuntimeVal *zox_call_function_owned(FunctionVal *func, Environment *env,
-                                     RuntimeVal **args, size_t arg_count) {
+ZoxVal zox_call_function_owned(FunctionVal *func, Environment *env,
+                               ZoxVal *args, size_t arg_count) {
   if (func->builtin_func) {
-    RuntimeVal *result = func->builtin_func(env, args, arg_count);
+    ZoxVal result = func->builtin_func(env, args, arg_count);
     for (size_t i = 0; i < arg_count; i++) release(args[i]);
     return result;
   }
@@ -388,7 +420,7 @@ RuntimeVal *zox_call_function_owned(FunctionVal *func, Environment *env,
 
   Environment *func_env = create_environment(func->env, "func_env");
   bind_call_args(func_env, func->params, args, arg_count, 0);
-  RuntimeVal *result = eval_function_body(func, func_env);
+  ZoxVal result = eval_function_body(func, func_env);
   free_environment(func_env);
   return result;
 }

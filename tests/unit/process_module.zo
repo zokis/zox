@@ -1,0 +1,70 @@
+~> test {test, suite, assert_eq, assert_true, assert_false, test_summary};
+~> process {spawn, poll, wait, terminate};
+
+suite("Process module");
+
+$ capture() {
+    let p = spawn({"sh", "-c", "printf 'hello\\n'; printf 'error\\n' >&2; exit 7"});
+    assert_eq(typeof(p), "process");
+    let result = wait(p);
+    assert_eq(result{"stdout"}, "hello\n");
+    assert_eq(result{"stderr"}, "error\n");
+    assert_eq(result{"exit_code"}, 7);
+    assert_eq(result{"signal"}, nil);
+    assert_true(result{"pid"} > 0);
+    assert_eq(poll(p), result);
+    assert_eq(wait(p), result);
+    assert_false(terminate(p));
+    result{"stdout"} = "changed";
+    assert_eq(wait(p){"stdout"}, "hello\n")
+}
+
+$ arguments() {
+    let p = spawn({"printf", "%s|%s|%s", "two words", "$(echo injected); *", ""});
+    let result = wait(p);
+    assert_eq(result{"stdout"}, "two words|$(echo injected); *|");
+    assert_eq(result{"stderr"}, "");
+    assert_eq(result{"exit_code"}, 0)
+}
+
+$ cancellation() {
+    let p = spawn({"sleep", "30"});
+    let alias = copy(p);
+    assert_eq(poll(p), nil);
+    assert_true(p == alias);
+    assert_eq({p}, {alias});
+    assert_true(terminate(alias));
+    let result = wait(p);
+    assert_eq(result{"exit_code"}, nil);
+    assert_eq(result{"signal"}, 15);
+    assert_false(terminate(alias))
+}
+
+$ output_without_reader() {
+    -# Each child writes beyond pipe capacity before either wait is called.
+    let a = spawn({"sh", "-c", "head -c 262144 /dev/zero | tr '\\000' x; head -c 262144 /dev/zero | tr '\\000' y >&2"});
+    let b = spawn({"sh", "-c", "head -c 262144 /dev/zero | tr '\\000' z"});
+    let rb = wait(b);
+    let ra = wait(a);
+    assert_eq(ra{"exit_code"}, 0);
+    assert_eq(rb{"exit_code"}, 0);
+    assert_eq(len(ra{"stdout"}), 262144);
+    assert_eq(len(ra{"stderr"}), 262144);
+    assert_eq(len(rb{"stdout"}), 262144);
+    assert_eq(ra{"stdout"}[0], "x");
+    assert_eq(ra{"stderr"}[-1], "y");
+    assert_eq(rb{"stdout"}[-1], "z")
+}
+
+$ stdin_eof() {
+    let result = wait(spawn({"cat"}));
+    assert_eq(result{"stdout"}, "");
+    assert_eq(result{"exit_code"}, 0)
+}
+
+test("capture, status and repeatable results", capture);
+test("arguments are passed literally", arguments);
+test("poll and terminate through an alias", cancellation);
+test("large output without a background reader", output_without_reader);
+test("child stdin starts at EOF", stdin_eof);
+test_summary()

@@ -18,9 +18,9 @@ static void skip_ws(JsonParser *p) {
     p->pos++;
 }
 
-static RuntimeVal *json_parse_value(JsonParser *p);
+static ZoxVal json_parse_value(JsonParser *p);
 
-static RuntimeVal *json_parse_string(JsonParser *p) {
+static ZoxVal json_parse_string(JsonParser *p) {
   p->pos++;
   size_t cap = 64, len = 0;
   char *buf = malloc(cap);
@@ -46,12 +46,12 @@ static RuntimeVal *json_parse_string(JsonParser *p) {
   }
   buf[len] = '\0';
   p->pos++;
-  RuntimeVal *v = (RuntimeVal *)MK_STRING(buf);
+  ZoxVal v = ZOX_OBJ(MK_STRING(buf));
   free(buf);
   return v;
 }
 
-static RuntimeVal *json_parse_number(JsonParser *p) {
+static ZoxVal json_parse_number(JsonParser *p) {
   char tmp[64];
   size_t i = 0;
   if (p->src[p->pos] == '-') tmp[i++] = p->src[p->pos++];
@@ -66,17 +66,17 @@ static RuntimeVal *json_parse_number(JsonParser *p) {
     while (isdigit((unsigned char)p->src[p->pos])) tmp[i++] = p->src[p->pos++];
   }
   tmp[i] = '\0';
-  return (RuntimeVal *)MK_NUMBER(atof(tmp));
+  return MK_NUMBER(atof(tmp));
 }
 
-static RuntimeVal *json_parse_array(JsonParser *p) {
+static ZoxVal json_parse_array(JsonParser *p) {
   p->pos++;
   ListVal *list = MK_LIST(4);
   skip_ws(p);
-  if (p->src[p->pos] == ']') { p->pos++; return (RuntimeVal *)list; }
+  if (p->src[p->pos] == ']') { p->pos++; return ZOX_OBJ(list); }
   while (1) {
     skip_ws(p);
-    RuntimeVal *item = json_parse_value(p);
+    ZoxVal item = json_parse_value(p);
     list_append_val(list, item);
     release(item);
     skip_ws(p);
@@ -84,23 +84,23 @@ static RuntimeVal *json_parse_array(JsonParser *p) {
     if (p->src[p->pos] == ']') { p->pos++; break; }
     break;
   }
-  return (RuntimeVal *)list;
+  return ZOX_OBJ(list);
 }
 
-static RuntimeVal *json_parse_object(JsonParser *p) {
+static ZoxVal json_parse_object(JsonParser *p) {
   p->pos++;
   DictVal *dict = MK_DICT(4);
   skip_ws(p);
-  if (p->src[p->pos] == '}') { p->pos++; return (RuntimeVal *)dict; }
+  if (p->src[p->pos] == '}') { p->pos++; return ZOX_OBJ(dict); }
   while (1) {
     skip_ws(p);
     if (p->src[p->pos] != '"') break;
-    RuntimeVal *key_val = json_parse_string(p);
-    const char *key = ((StringVal *)key_val)->value;
+    ZoxVal key_val = json_parse_string(p);
+    const char *key = zox_as_string(key_val)->value;
     skip_ws(p);
     if (p->src[p->pos] == ':') p->pos++;
     skip_ws(p);
-    RuntimeVal *val = json_parse_value(p);
+    ZoxVal val = json_parse_value(p);
     dict_set_val(dict, key, val);
     release(val);
     release(key_val);
@@ -109,10 +109,10 @@ static RuntimeVal *json_parse_object(JsonParser *p) {
     if (p->src[p->pos] == '}') { p->pos++; break; }
     break;
   }
-  return (RuntimeVal *)dict;
+  return ZOX_OBJ(dict);
 }
 
-static RuntimeVal *json_parse_value(JsonParser *p) {
+static ZoxVal json_parse_value(JsonParser *p) {
   skip_ws(p);
   char c = p->src[p->pos];
   if (c == '"')  return json_parse_string(p);
@@ -120,11 +120,10 @@ static RuntimeVal *json_parse_value(JsonParser *p) {
   if (c == '{')  return json_parse_object(p);
   if (c == '-' || isdigit((unsigned char)c)) return json_parse_number(p);
 
-  RuntimeVal *res = NULL;
-  if (strncmp(p->src + p->pos, "true",  4) == 0) { p->pos += 4; res = (RuntimeVal *)MK_BOOL(1); }
-  else if (strncmp(p->src + p->pos, "false", 5) == 0) { p->pos += 5; res = (RuntimeVal *)MK_BOOL(0); }
-  else if (strncmp(p->src + p->pos, "null",  4) == 0) { p->pos += 4; res = (RuntimeVal *)MK_NIL(); }
-  else { res = (RuntimeVal *)MK_NIL(); }
+  ZoxVal res = MK_NIL();
+  if (strncmp(p->src + p->pos, "true",  4) == 0) { p->pos += 4; res = MK_BOOL(1); }
+  else if (strncmp(p->src + p->pos, "false", 5) == 0) { p->pos += 5; res = MK_BOOL(0); }
+  else if (strncmp(p->src + p->pos, "null",  4) == 0) { p->pos += 4; res = MK_NIL(); }
   return res;
 }
 
@@ -140,7 +139,7 @@ static void buf_push(Buf *b, const char *s) {
 
 static void buf_push_char(Buf *b, char c) { char tmp[2] = {c, 0}; buf_push(b, tmp); }
 
-static void stringify_val(RuntimeVal *val, Buf *b);
+static void stringify_val(ZoxVal val, Buf *b);
 
 static void stringify_string(const char *s, Buf *b) {
   buf_push_char(b, '"');
@@ -181,49 +180,49 @@ static void stringify_object(DictVal *dict, Buf *b) {
   buf_push_char(b, '}');
 }
 
-static void stringify_val(RuntimeVal *val, Buf *b) {
-  switch (val->type) {
+static void stringify_val(ZoxVal val, Buf *b) {
+  switch (zox_type(val)) {
     case NIL_T:     buf_push(b, "null"); break;
-    case BOOLEAN_T: buf_push(b, ((BooleanVal *)val)->value ? "true" : "false"); break;
+    case BOOLEAN_T: buf_push(b, zox_as_bool(val) ? "true" : "false"); break;
     case NUMBER_T: {
       char tmp[64];
-      snprintf(tmp, sizeof(tmp), "%g", ((NumberVal *)val)->value);
+      snprintf(tmp, sizeof(tmp), "%g", zox_as_num(val));
       buf_push(b, tmp);
       break;
     }
-    case STRING_T: stringify_string(((StringVal *)val)->value, b); break;
-    case LIST_T:   stringify_array((ListVal *)val, b); break;
-    case DICT_T:   stringify_object((DictVal *)val, b); break;
+    case STRING_T: stringify_string(zox_as_string(val)->value, b); break;
+    case LIST_T:   stringify_array(zox_as_list(val), b); break;
+    case DICT_T:   stringify_object(zox_as_dict(val), b); break;
     default:       buf_push(b, "null"); break;
   }
 }
 
-static RuntimeVal *json_parse(Environment *env, RuntimeVal **args, size_t argc) {
-  if (argc != 1 || args[0]->type != STRING_T) {
+static ZoxVal json_parse(Environment *env, ZoxVal *args, size_t argc) {
+  (void)env;
+  if (argc != 1 || !zox_is_string(args[0])) {
     fprintf(stderr, "json.parse: expects one string argument\n");
-    return (RuntimeVal *)MK_NIL();
+    return MK_NIL();
   }
-  JsonParser p = { ((StringVal *)args[0])->value, 0 };
+  JsonParser p = { zox_as_string(args[0])->value, 0 };
   return json_parse_value(&p);
 }
 
-static RuntimeVal *json_stringify(Environment *env, RuntimeVal **args, size_t argc) {
+static ZoxVal json_stringify(Environment *env, ZoxVal *args, size_t argc) {
+  (void)env;
   if (argc != 1) {
     fprintf(stderr, "json.stringify: expects one argument\n");
-    return (RuntimeVal *)MK_NIL();
+    return MK_NIL();
   }
   Buf b = { malloc(64), 0, 64 };
   b.buf[0] = '\0';
   stringify_val(args[0], &b);
-  RuntimeVal *result = (RuntimeVal *)MK_STRING(b.buf);
+  ZoxVal result = ZOX_OBJ(MK_STRING(b.buf));
   free(b.buf);
   return result;
 }
 
 ZOX_MODULE_INIT {
   char *single[] = {"value"};
-  declare_owned(env, "parse",
-    (RuntimeVal *)MK_FUNCTION(single, 1, NULL, 0, NULL, json_parse));
-  declare_owned(env, "stringify",
-    (RuntimeVal *)MK_FUNCTION(single, 1, NULL, 0, NULL, json_stringify));
+  declare_owned(env, "parse",     ZOX_OBJ(MK_FUNCTION(single, 1, NULL, 0, NULL, json_parse)));
+  declare_owned(env, "stringify", ZOX_OBJ(MK_FUNCTION(single, 1, NULL, 0, NULL, json_stringify)));
 }

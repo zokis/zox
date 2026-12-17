@@ -8,14 +8,6 @@
 #include "hash.h"
 #include "zox_alloc.h"
 
-static NilVal _nil_singleton = { .base = { NIL_T,     STATIC_REF } };
-static BooleanVal _true_singleton  = { .base = { BOOLEAN_T, STATIC_REF }, .value = 1 };
-static BooleanVal _false_singleton = { .base = { BOOLEAN_T, STATIC_REF }, .value = 0 };
-
-static void init_singletons(void) {
-  /* Done via static init above. */
-}
-
 static int string_uses_inline_storage(StringVal *sv) {
   return sv->value == sv->inline_buf;
 }
@@ -35,16 +27,16 @@ static int struct_uses_inline_storage(StructVal *sv) {
 void list_reserve(ListVal *list, size_t capacity) {
   if (capacity <= list->capacity) return;
 
-  RuntimeVal **new_items = NULL;
+  ZoxVal *new_items = NULL;
   if (list_uses_inline_storage(list)) {
-    new_items = (RuntimeVal **)zox_calloc_buf(
-        ZOX_BUF_LIST_ITEMS, capacity, sizeof(RuntimeVal *), "ListVal grow");
+    new_items = (ZoxVal *)zox_calloc_buf(
+        ZOX_BUF_LIST_ITEMS, capacity, sizeof(ZoxVal), "ListVal grow");
     if (list->size > 0) {
-      memcpy(new_items, list->inline_items, list->size * sizeof(RuntimeVal *));
+      memcpy(new_items, list->inline_items, list->size * sizeof(ZoxVal));
     }
   } else {
-    new_items = (RuntimeVal **)zox_realloc_buf(
-        ZOX_BUF_LIST_ITEMS, list->items, sizeof(RuntimeVal *) * capacity,
+    new_items = (ZoxVal *)zox_realloc_buf(
+        ZOX_BUF_LIST_ITEMS, list->items, sizeof(ZoxVal) * capacity,
         "ListVal grow");
   }
 
@@ -52,17 +44,25 @@ void list_reserve(ListVal *list, size_t capacity) {
   list->capacity = capacity;
 }
 
+static size_t dict_next_pow2(size_t n) {
+  size_t cap = 8;
+  while (cap < n) cap <<= 1;
+  return cap;
+}
+
 void dict_reserve(DictVal *dict, size_t capacity) {
+  capacity = dict_next_pow2(capacity);
   if (capacity <= dict->capacity) return;
 
   Entry *new_entries = (Entry *)zox_calloc_buf(
       ZOX_BUF_DICT_ENTRIES, capacity, sizeof(Entry), "DictVal grow");
+  size_t mask = capacity - 1;
 
   for (size_t i = 0; i < dict->capacity; i++) {
     if (dict->entries[i].key != NULL) {
-      size_t index = hash(dict->entries[i].key, capacity);
+      size_t index = hash_fnv1a(dict->entries[i].key) & mask;
       while (new_entries[index].key != NULL) {
-        index = (index + 1) % capacity;
+        index = (index + 1) & mask;
       }
       new_entries[index].key = dict->entries[i].key;
       new_entries[index].value = dict->entries[i].value;
@@ -79,30 +79,30 @@ void dict_reserve(DictVal *dict, size_t capacity) {
 
 Entry *dict_find_entry(DictVal *dict, const char *key) {
   if (!dict || !key) return NULL;
-  size_t index = hash(key, dict->capacity);
+  size_t mask = dict->capacity - 1;
+  size_t index = hash_fnv1a(key) & mask;
   while (dict->entries[index].key != NULL) {
     if (strcmp(dict->entries[index].key, key) == 0) return &dict->entries[index];
-    index = (index + 1) % dict->capacity;
+    index = (index + 1) & mask;
   }
   return NULL;
 }
 
-static void free_runtime_val(RuntimeVal *val) {
+void free_zox_obj(ZoxObj *val) {
   if (!val) return;
   switch (val->type) {
-    case NIL_T:
-    case BOOLEAN_T:
-      /* Singletons are never freed. */
+    case PROCESS_T: {
+      ProcessVal *process = (ProcessVal *)val;
+      if (process->destroy) process->destroy(process->handle);
+      zox_free_buf(ZOX_BUF_MISC, process);
       break;
+    }
     case MODULE_T: {
       ModuleVal *mv = (ModuleVal *)val;
       if (mv->env) release_env(mv->env);
       zox_free_buf(ZOX_BUF_MISC, mv);
       break;
     }
-    case NUMBER_T:
-      zox_free_obj(ZOX_ALLOC_NUMBER, val);
-      break;
     case STRING_T: {
       StringVal *sv = (StringVal *)val;
       if (sv->value && !string_uses_inline_storage(sv)) {
@@ -162,7 +162,7 @@ static void free_runtime_val(RuntimeVal *val) {
         zox_free_buf(ZOX_BUF_STRUCT_VALUES, sv->values);
       }
       sv->values = NULL;
-      release((RuntimeVal *)sv->type_def);
+      release(ZOX_OBJ(sv->type_def));
       zox_free_obj(ZOX_ALLOC_STRUCT, sv);
       break;
     }
@@ -175,35 +175,6 @@ static void free_runtime_val(RuntimeVal *val) {
     }
     default: break;
   }
-}
-
-void retain(RuntimeVal *val) {
-  if (!val || val->ref_count == STATIC_REF) return;
-  val->ref_count++;
-}
-
-void release(RuntimeVal *val) {
-  if (!val || val->ref_count == STATIC_REF) return;
-  val->ref_count--;
-  if (val->ref_count <= 0) free_runtime_val(val);
-}
-
-NilVal *MK_NIL() {
-  init_singletons();
-  return &_nil_singleton;
-}
-
-BooleanVal *MK_BOOL(int value) {
-  init_singletons();
-  return value ? &_true_singleton : &_false_singleton;
-}
-
-NumberVal *MK_NUMBER(double value) {
-  NumberVal *val = (NumberVal *)zox_alloc_obj(ZOX_ALLOC_NUMBER, sizeof(NumberVal), "NumberVal");
-  val->base.type      = NUMBER_T;
-  val->base.ref_count = 1;
-  val->value          = value;
-  return val;
 }
 
 StringVal *MK_STRING(const char *str) {
@@ -232,9 +203,9 @@ ModuleVal *MK_MODULE(Environment *env) {
 
 FunctionVal *MK_FUNCTION(char **params, size_t param_count, Stmt **body,
                          size_t body_count, Environment *env,
-                         RuntimeVal *(*builtin_func)(Environment *env,
-                                                     RuntimeVal **args,
-                                                     size_t arg_count)) {
+                         ZoxVal (*builtin_func)(Environment *env,
+                                                ZoxVal *args,
+                                                size_t arg_count)) {
   FunctionVal *val = zox_alloc_obj(ZOX_ALLOC_FUNCTION, sizeof(FunctionVal), "FunctionVal");
   val->base.type      = FUNCTION_T;
   val->base.ref_count = 1;
@@ -251,11 +222,11 @@ FunctionVal *MK_FUNCTION(char **params, size_t param_count, Stmt **body,
   return val;
 }
 
-RuntimeVal *create_native_fn(char **params, size_t param_count,
-                             RuntimeVal *(*fn)(Environment *env,
-                                               RuntimeVal **args,
-                                               size_t arg_count)) {
-  return (RuntimeVal *)MK_FUNCTION(params, param_count, NULL, 0, NULL, fn);
+ZoxVal create_native_fn(char **params, size_t param_count,
+                        ZoxVal (*fn)(Environment *env,
+                                     ZoxVal *args,
+                                     size_t arg_count)) {
+  return ZOX_OBJ(MK_FUNCTION(params, param_count, NULL, 0, NULL, fn));
 }
 
 static void list_pool_cleanup(void *ptr) {
@@ -281,8 +252,8 @@ ListVal *MK_LIST(size_t capacity) {
     memset(list->inline_items, 0, sizeof(list->inline_items));
     list->items = list->inline_items;
   } else {
-    list->items = (RuntimeVal **)zox_calloc_buf(
-        ZOX_BUF_LIST_ITEMS, capacity, sizeof(RuntimeVal *), "ListVal items");
+    list->items = (ZoxVal *)zox_calloc_buf(
+        ZOX_BUF_LIST_ITEMS, capacity, sizeof(ZoxVal), "ListVal items");
   }
   return list;
 }
@@ -300,7 +271,7 @@ DictVal *MK_DICT(size_t capacity) {
     zox_alloc_set_cleanup_fn(ZOX_ALLOC_DICT, dict_pool_cleanup);
     cleanup_registered = 1;
   }
-  if (capacity < 8) capacity = 8;
+  capacity = dict_next_pow2(capacity);
   DictVal *dict = zox_alloc_obj(ZOX_ALLOC_DICT, sizeof(DictVal), "DictVal");
   dict->base.type      = DICT_T;
   dict->base.ref_count = 1;
@@ -328,6 +299,7 @@ const char *type_to_string(ValueType type) {
     case DICT_T:     name = "dict"; break;
     case TYPE_T:     name = "type_def"; break;
     case STRUCT_T:   name = "struct"; break;
+    case PROCESS_T:  name = "process"; break;
     default:         break;
   }
 
@@ -341,6 +313,7 @@ static void type_pool_cleanup(void *ptr) {
 
 TypeVal *MK_TYPE(const char *name, char **fields, size_t field_count) {
   static int cleanup_registered = 0;
+  static uint64_t next_type_id = 1;
   if (!cleanup_registered) {
     zox_alloc_set_cleanup_fn(ZOX_ALLOC_TYPE, type_pool_cleanup);
     cleanup_registered = 1;
@@ -348,6 +321,7 @@ TypeVal *MK_TYPE(const char *name, char **fields, size_t field_count) {
   TypeVal *tv = (TypeVal *)zox_alloc_obj(ZOX_ALLOC_TYPE, sizeof(TypeVal), "TypeVal");
   tv->base.type = TYPE_T;
   tv->base.ref_count = 1;
+  tv->type_id = next_type_id++;
   tv->name = zox_strdup_buf(ZOX_BUF_STRING, name);
   tv->fields = fields;
   tv->field_count = field_count;
@@ -361,7 +335,7 @@ static void struct_pool_cleanup(void *ptr) {
   }
 }
 
-StructVal *MK_STRUCT(TypeVal *type_def, RuntimeVal **values) {
+StructVal *MK_STRUCT(TypeVal *type_def, ZoxVal *values) {
   static int cleanup_registered = 0;
   if (!cleanup_registered) {
     zox_alloc_set_cleanup_fn(ZOX_ALLOC_STRUCT, struct_pool_cleanup);
@@ -372,9 +346,8 @@ StructVal *MK_STRUCT(TypeVal *type_def, RuntimeVal **values) {
   sv->base.type = STRUCT_T;
   sv->base.ref_count = 1;
   sv->type_def = type_def;
-  retain((RuntimeVal *)type_def);
+  retain(ZOX_OBJ(type_def));
   if (field_count <= sizeof(sv->inline_values) / sizeof(sv->inline_values[0])) {
-    memset(sv->inline_values, 0, sizeof(sv->inline_values));
     for (size_t i = 0; i < field_count; i++) {
       sv->inline_values[i] = values[i];
     }
@@ -385,14 +358,14 @@ StructVal *MK_STRUCT(TypeVal *type_def, RuntimeVal **values) {
   return sv;
 }
 
-StructVal *MK_STRUCT_COPY_VALUES(TypeVal *type_def, RuntimeVal **values) {
+StructVal *MK_STRUCT_COPY_VALUES(TypeVal *type_def, ZoxVal *values) {
   size_t field_count = type_def->field_count;
-  RuntimeVal **owned_values = values;
+  ZoxVal *owned_values = values;
 
-  if (field_count > sizeof(((StructVal *)0)->inline_values) / sizeof(RuntimeVal *)) {
+  if (field_count > sizeof(((StructVal *)0)->inline_values) / sizeof(ZoxVal)) {
     owned_values = zox_alloc_buf(
-        ZOX_BUF_STRUCT_VALUES, sizeof(RuntimeVal *) * field_count, "StructVal values");
-    memcpy(owned_values, values, sizeof(RuntimeVal *) * field_count);
+        ZOX_BUF_STRUCT_VALUES, sizeof(ZoxVal) * field_count, "StructVal values");
+    memcpy(owned_values, values, sizeof(ZoxVal) * field_count);
   }
 
   return MK_STRUCT(type_def, owned_values);

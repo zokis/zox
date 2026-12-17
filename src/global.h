@@ -31,8 +31,8 @@ void parser_error(const char *message, Token *token, ZoxTokenType type);
 void error(const char *message);
 char *read_file(const char *filename);
 const char *token_type_to_string(ZoxTokenType type);
-unsigned short int compare_runtimeval(RuntimeVal *a, RuntimeVal *b);
-unsigned short int contains(RuntimeVal *obj, RuntimeVal *value);
+unsigned short int compare_runtimeval(ZoxVal a, ZoxVal b);
+unsigned short int contains(ZoxVal obj, ZoxVal value);
 ListVal *dict_to_keys(DictVal *dict);
 
 #endif  /* GLOBAL_H */

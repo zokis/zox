@@ -1,0 +1,105 @@
+-# Forward direct calls (pure-separated, impure-separated, mutual recursion,
+-# builtin shadowing) and direct goto returns across nested scopes.
+
+-# 1. Pure-separated forward call (unguarded direct call)
+$ call_after_pure(x) { _>> target_pure(x + 1) }
+let offset = 10;
+$ target_pure(y) { _>> y + offset }
+println(call_after_pure(5));
+
+-# 2. Impure-separated forward call (guarded zdef_N direct call)
+$ call_after_impure(x) { _>> target_impure(x) }
+println("between_defs");
+$ target_impure(y) { _>> y * 3 }
+println(call_after_impure(7));
+
+-# 3. Deep mutual recursion
+$ even(n) { ?(n == 0) { _>> true } _>> odd(n - 1) }
+$ odd(n)  { ?(n == 0) { _>> false } _>> even(n - 1) }
+println(even(50));
+println(odd(51));
+
+-# 5. Direct goto return out of nested loops and static scopes with owned values
+$ find_pair(limit, target) {
+    let outer_keep = {1, 2, 3};
+    @(let i = 0; i < limit; i = i + 1) {
+        let row = {i, i * 10};
+        let j = 0;
+        #(j < limit) {
+            let cell = {row[0], j};
+            ?(i * 10 + j == target) {
+                _>> cell
+            };
+            j = j + 1
+        }
+    };
+    _>> outer_keep
+}
+println(find_pair(5, 23));
+println(find_pair(3, 99));
+
+-# 6. Direct goto return out of Environment-backed scopes (with closures inside)
+$ return_from_env_scope(flag) {
+    let base = {100, 200};
+    ?(flag) {
+        let extra = {300, 400};
+        $ keep() { _>> extra[0] }
+        let k = keep();
+        ?(k == 300) {
+            _>> {base[0], extra[1]}
+        }
+    };
+    _>> base
+}
+println(return_from_env_scope(true));
+println(return_from_env_scope(false));
+
+-# 7. Direct goto return inside scoped blocks (must exit block, not function)
+$ scoped_returns(n) {
+    let inner = |{
+        let tmp = {1, 2, 3};
+        ?(n > 0) {
+            _>> tmp[0] + n
+        };
+        _>> 0
+    }|;
+    _>> inner * 2
+}
+println(scoped_returns(5));
+println(scoped_returns(-1));
+
+-# 8. Direct goto with Result returns (_>>@ / _>>!) and local try-block (!?)
+$ safe_div(a, b) {
+    ?(b == 0) { _>>! "zero" }
+    _>>@ a / b
+}
+$ try_div(a, b) {
+    let r = |{
+        let q = safe_div(a, b)!?;
+        _>>@ q + 1
+    }|;
+    ?(is_err(r)) { _>> "err:" + get_err(r) }
+    _>> get_ok(r)
+}
+println(try_div(10, 2));
+println(try_div(10, 0));
+
+-# 9. Return inside a match arm (releases match target safely)
+$ match_return(x) {
+    let v = ?? (x) {
+        1 => _>> "matched_one",
+        _ => "other"
+    };
+    _>> v
+}
+println(match_return(1));
+println(match_return(2));
+
+-# 10. Direct return swallows pending argument break just like the interpreter
+$ stop_now() { ~!! }
+$ swallow_break(x) { _>> 42 }
+let seen = 0;
+@(let i = 0; i < 2; i = i + 1) {
+    seen = seen + swallow_break(stop_now())
+};
+println(seen)

@@ -1,4 +1,4 @@
-# Zox v1.1.0
+# Zox v2.0.0
 
 Zox is a small expression-based language written in C. It runs on an
 interpreter and can also be compiled ahead of time to native binaries.
@@ -7,7 +7,9 @@ It exists as an educational interpreter: lexer, parser, AST, evaluator,
 scopes, native modules, dynamic modules, and manual memory management are kept
 visible and hackable.
 
-`v1.0.0` is the stable interpreter baseline; `v1.1.0` adds the `zoxc` compiler.
+`v1.0.0` was the arena-based interpreter baseline; `v2.0.0` adopts value
+semantics, a NaN-boxed `ZoxVal` runtime, the `zoxc` ahead-of-time compiler, and
+the POSIX `process` module.
 
 ## Build
 
@@ -15,6 +17,7 @@ visible and hackable.
 make          # release build: zox, zoxc and libzoxrt.a
 make compiler # zoxc and its runtime only
 make compiler-test # compare zox vs zoxc on examples and unit tests
+make process-test # process concurrency and lifecycle checks on both runtimes
 make dev      # AddressSanitizer build
 make libs     # build lib/*.so dynamic modules
 make full     # core + dynamic modules
@@ -265,7 +268,7 @@ Import sources:
 
 | Source | Examples |
 |---|---|
-| Native modules | `math`, `file`, `string`, `os` |
+| Native modules | `math`, `file`, `string`, `os`, `process` |
 | Zox modules | `./`, `./lib/`, `./packages/` |
 | Dynamic modules | `.so`, `.dll` path imports |
 
@@ -306,6 +309,33 @@ Native modules:
 | `file` | `open`, `fRead`, `fReadLine`, `fWrite`, `fSeek`, `fClose`, `fExists`, `fDelete`, `fCopy`, `fMove` |
 | `string` | `upper`, `lower`, `trim`, `startsWith`, `endsWith`, `replace`, `split`, `join`, `toNumber`, `toString` |
 | `os` | `exit`, `env`, `args`, `exec` |
+| `process` | `spawn`, `poll`, `wait`, `terminate` (POSIX) |
+
+Start independent processes before waiting for their results:
+
+```zox
+~> process {spawn, wait};
+let a = spawn({"printf", "%s\n", "first job"});
+let b = spawn({"printf", "%s\n", "second job"});
+let ra = wait(a);
+let rb = wait(b);
+print(ra{"stdout"});
+print(rb{"stdout"});
+```
+
+`spawn` passes arguments directly, searches `PATH`, and returns a `process`
+handle immediately. `poll(handle)` returns `nil` while running; `wait(handle)`
+blocks until completion. Both return a dictionary with `pid`, `exit_code`,
+`signal`, `stdout` and `stderr` after completion. `terminate(handle)` sends
+SIGTERM; use `wait` to collect the result. Children inherit the working directory
+and environment, with stdin connected to `/dev/null`.
+
+Output is captured in anonymous temporary files, so children can write while
+Zox runs other code. The result contains text output with newlines preserved;
+embedded NUL bytes are rejected. Copying a handle keeps the same process identity.
+Dropping its last reference kills and reaps an unfinished child; program exit
+also cleans up remaining children. See [the process module specification](docs/language-spec.md#process)
+for details and limitations, and [the runnable example](examples/process.zo).
 
 Dynamic modules in `lib/`:
 
@@ -321,7 +351,7 @@ Dynamic modules in `lib/`:
 Pipeline:
 
 ```text
-source -> lexer -> parser -> AST -> evaluator -> RuntimeVal
+source -> lexer -> parser -> AST -> evaluator -> ZoxVal
                               |   \         |
                               |    \        v
                               |     \   Environment
@@ -356,7 +386,7 @@ Runtime ownership:
 
 - Values have value semantics, implemented as reference-counted objects copied on write.
 - Frame and block environments are freed when they end; closures hold a frozen copy of the locals they use.
-- `nil`, booleans, and integers `0..255` are static singletons.
+- `nil`, booleans, and numbers are unboxed immediates in `ZoxVal` (8-byte IEEE-754 NaN-boxing on 64-bit, 16-byte tagged struct fallback), with no heap allocation or refcount overhead.
 - `evaluate()` returns values with caller ownership.
 - `declare_owned()` stores newly-created values without leaking the creator ref.
 - `break_env_cycles()` releases the module-scope/function cycles before shutdown.

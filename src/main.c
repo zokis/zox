@@ -11,6 +11,7 @@
 #include "eval.h"
 #include "global.h"
 #include "lexer.h"
+#include "native_modules.h"
 #include "parser.h"
 #include "values.h"
 #include "zox_alloc.h"
@@ -57,7 +58,7 @@ static char *make_cache_path(const char *zo_path) {
 }
 
 void run_program(Program *program, Environment *env) {
-  RuntimeVal *result = eval_program(program, env);
+  ZoxVal result = eval_program(program, env);
   release(result);
 }
 
@@ -68,8 +69,10 @@ void run_repl(Environment *env) {
 
   /* Functions point into the AST of the line that defined them, so every
      line's program stays alive until the REPL exits. */
-  Program **programs = NULL;
-  size_t program_count = 0;
+  /* These locals change after setjmp and must retain their latest values
+     when a runtime error longjmps back into this function. */
+  Program **volatile programs = NULL;
+  volatile size_t program_count = 0;
 
   printf("Zox REPL\n");
   while (1) {
@@ -89,9 +92,9 @@ void run_repl(Environment *env) {
       programs = zox_realloc_buf(ZOX_BUF_MISC, programs,
                                  sizeof(Program *) * (program_count + 1), "repl programs");
       programs[program_count++] = program;
-      RuntimeVal *result = eval_program(program, env);
-      if (result->type != NIL_T) {
-        RuntimeVal *args[] = {result};
+      ZoxVal result = eval_program(program, env);
+      if (!zox_is_nil(result)) {
+        ZoxVal args[] = {result};
         builtin_println_value(env, args, 1);
       }
       release(result);
@@ -106,7 +109,7 @@ void run_repl(Environment *env) {
   zox_free_buf(ZOX_BUF_MISC, programs);
 }
 
-static void declare_const(Environment *env, const char *name, RuntimeVal *val) {
+static void declare_const(Environment *env, const char *name, ZoxVal val) {
   declare_var(env, name, val);
   release(val);
 }
@@ -144,10 +147,10 @@ int main(int argc, char **argv) {
   env->is_toplevel = 1;
   builtins_env = env;
   register_builtins(env);
-  declare_const(env, "nil",   (RuntimeVal *)MK_NIL());
-  declare_const(env, "true",  (RuntimeVal *)MK_BOOL(1));
-  declare_const(env, "false", (RuntimeVal *)MK_BOOL(0));
-  declare_const(env, "PI",    (RuntimeVal *)MK_NUMBER(3.14159265359));
+  declare_const(env, "nil",   MK_NIL());
+  declare_const(env, "true",  MK_BOOL(1));
+  declare_const(env, "false", MK_BOOL(0));
+  declare_const(env, "PI",    MK_NUMBER(3.14159265359));
 
   if (!filename) {
     global_context.is_repl = 1;
@@ -203,6 +206,7 @@ int main(int argc, char **argv) {
 
   if (alloc_stats) zox_alloc_report(stderr);
 
+  process_cleanup_all();
   zox_alloc_cleanup();
   return 0;
 }

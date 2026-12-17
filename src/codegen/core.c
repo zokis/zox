@@ -149,7 +149,7 @@ void cg_scope_cleanup(Codegen *cg, Scope *sc, int nvars) {
   }
   for (int i = 0; i < nvars; i++) {
     if (sc->vars[i].is_param) cg_line(cg, "zrt_release(v%d);", sc->vars[i].id);
-    else cg_line(cg, "zrt_release_opt(v%d); v%d = NULL;", sc->vars[i].id, sc->vars[i].id);
+    else cg_line(cg, "zrt_release_opt(v%d); v%d = ZOX_EMPTY;", sc->vars[i].id, sc->vars[i].id);
   }
 }
 
@@ -167,7 +167,7 @@ Var *cg_declare_static(Codegen *cg, const char *name, int is_param) {
   v->name     = strdup(name);
   v->id       = cg_id(cg);
   v->is_param = is_param;
-  if (!is_param) fprintf(cg->hoist, "  RuntimeVal *v%d = NULL;\n", v->id);
+  if (!is_param) fprintf(cg->hoist, "  ZoxVal v%d = ZOX_EMPTY;\n", v->id);
   return v;
 }
 
@@ -303,8 +303,29 @@ static void gen_unit(Codegen *cg, Program *program, int unit) {
   cg->node  = NULL;
   cg->nnames = 0;
   cg->scope  = NULL;
+  cg->in_fn  = 0;
   cg->self_fn = -1;
+  cg->ret_label = -1;
+  cg->ret_var   = -1;
+  cg->ret_scope = NULL;
+  cg->ret_used  = 0;
+  cg->ret_ok    = 0;
   an_collect_names(cg, program);
+
+  /* Emit forward prototypes for every direct-callable top-level function and
+     static slots for top-level type definitions in unit 0. */
+  for (size_t i = 0; i < cg->nnames; i++) {
+    NameInfo *ni = &cg->names[i];
+    if (ni->is_top_fn) {
+      ni->fn_id = cg_id(cg);
+      fprintf(cg->decls, "static ZoxVal zd_%d(Environment *e", ni->fn_id);
+      for (size_t p = 0; p < ni->param_count; p++) fputs(", ZoxVal", cg->decls);
+      fputs(");\n", cg->decls);
+    } else if (ni->is_top_type) {
+      ni->type_id = cg_id(cg);
+      fprintf(cg->decls, "static TypeVal *zty_%d = NULL;\n", ni->type_id);
+    }
+  }
 
   /* The program body is the global (or module) scope: always a real Environment. */
   int env = cg_id(cg);
@@ -320,8 +341,12 @@ static void gen_unit(Codegen *cg, Program *program, int unit) {
     if (stmt->kind == FuncDefAst) {
       cg_location(cg, stmt);
       gen_func_def(cg, (FuncDef *)stmt, 1, 0);
+    } else if (stmt->kind == TypeDeclarationAst) {
+      cg_location(cg, stmt);
+      gen_type_declaration(cg, (TypeDeclaration *)stmt, 1, 0);
+    } else {
+      gen_expr(cg, (Expr *)stmt, 0);
     }
-    else                          gen_expr(cg, (Expr *)stmt, 0);
     cg_close(cg);
   }
   fclose(cg->out);

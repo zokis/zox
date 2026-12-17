@@ -13,7 +13,7 @@ ErrorCursor      error_cursor = {0, 0, NULL};
 int    zox_argc = 0;
 char **zox_argv = NULL;
 
-unsigned short int compare_runtimeval(RuntimeVal *a, RuntimeVal *b);
+unsigned short int compare_runtimeval(ZoxVal a, ZoxVal b);
 
 unsigned short int compare_lists(ListVal *a, ListVal *b) {
   if (a->size != b->size) return 0;
@@ -36,32 +36,36 @@ unsigned short int compare_dicts(DictVal *a, DictVal *b) {
   return 1;
 }
 
-unsigned short int compare_runtimeval(RuntimeVal *a, RuntimeVal *b) {
+unsigned short int compare_runtimeval(ZoxVal a, ZoxVal b) {
   unsigned short int equal = 0;
+  ValueType ta = zox_type(a);
 
-  if (a->type != b->type) {
+  if (ta != zox_type(b)) {
     return 0;
   }
 
-  switch (a->type) {
+  switch (ta) {
+    case PROCESS_T:
+      equal = zox_same(a, b);
+      break;
     case NUMBER_T:
-      equal = ((NumberVal *)a)->value == ((NumberVal *)b)->value;
+      equal = zox_as_num(a) == zox_as_num(b);
       break;
     case BOOLEAN_T:
-      equal = ((BooleanVal *)a)->value == ((BooleanVal *)b)->value;
+      equal = zox_as_bool(a) == zox_as_bool(b);
       break;
     case STRING_T:
-      equal = strcmp(((StringVal *)a)->value, ((StringVal *)b)->value) == 0;
+      equal = strcmp(zox_as_string(a)->value, zox_as_string(b)->value) == 0;
       break;
     case LIST_T:
-      equal = compare_lists((ListVal *)a, (ListVal *)b);
+      equal = compare_lists(zox_as_list(a), zox_as_list(b));
       break;
     case DICT_T:
-      equal = compare_dicts((DictVal *)a, (DictVal *)b);
+      equal = compare_dicts(zox_as_dict(a), zox_as_dict(b));
       break;
     case STRUCT_T: {
-      StructVal *sa = (StructVal *)a;
-      StructVal *sb = (StructVal *)b;
+      StructVal *sa = zox_as_struct(a);
+      StructVal *sb = zox_as_struct(b);
       equal = sa->type_def == sb->type_def;
       for (size_t i = 0; equal && i < sa->type_def->field_count; i++) {
         equal = compare_runtimeval(sa->values[i], sb->values[i]);
@@ -79,19 +83,19 @@ ListVal *dict_to_keys(DictVal *dict) {
   ListVal *keys_list = MK_LIST(dict->size);
   for (size_t i = 0; i < dict->capacity; i++) {
     if (dict->entries[i].key != NULL) {
-      keys_list->items[keys_list->size++] = (RuntimeVal *)MK_STRING(dict->entries[i].key);
+      keys_list->items[keys_list->size++] = ZOX_OBJ(MK_STRING(dict->entries[i].key));
     }
   }
   return keys_list;
 }
 
-unsigned short int contains(RuntimeVal *obj, RuntimeVal *value) {
+unsigned short int contains(ZoxVal obj, ZoxVal value) {
   ListVal *list;
   int allocated = 0;
-  if (obj->type == LIST_T) {
-    list = (ListVal *)obj;
-  } else if (obj->type == DICT_T) {
-    list = dict_to_keys((DictVal *)obj);
+  if (zox_is_list(obj)) {
+    list = zox_as_list(obj);
+  } else if (zox_is_dict(obj)) {
+    list = dict_to_keys(zox_as_dict(obj));
     allocated = 1;
   } else {
     error("contains function only works on lists and dictionaries");
@@ -104,7 +108,7 @@ unsigned short int contains(RuntimeVal *obj, RuntimeVal *value) {
       break;
     }
   }
-  if (allocated) release((RuntimeVal *)list);
+  if (allocated) release(ZOX_OBJ(list));
   return found;
 }
 

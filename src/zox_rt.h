@@ -7,30 +7,29 @@
    reference counting, same control-flow signals. Ownership rules, per helper:
      "consumes v" - the helper releases the caller's reference to v.
      "borrows v"  - the caller still owns v afterwards.
-   Unless noted, a returned value is owned by the caller (ref +1). */
+   Unless noted, a returned value is owned by the caller (ref +1 for objects). */
 
 #include "eval/eval_internal.h"
 
 #define ZRT_LIKELY(x) __builtin_expect(!!(x), 1)
 
-typedef RuntimeVal *(*ZoxCompiledFn)(Environment *closure_env, RuntimeVal **args);
+typedef ZoxVal (*ZoxCompiledFn)(Environment *closure_env, ZoxVal *args);
 
 /* Entry point emitted by zoxc for the program's top level. */
 void zox_main(Environment *env);
 
-/* ---- Reference counting (inlined fast paths of retain/release) ---------- */
+/* ---- Reference counting (inlined in values.h) ---------------------------- */
 
-static inline void zrt_retain(RuntimeVal *v) {
-  if (v->ref_count != STATIC_REF) v->ref_count++;
+static inline void zrt_retain(ZoxVal v) {
+  retain(v);
 }
 
-static inline void zrt_release(RuntimeVal *v) {
-  if (v->ref_count > 1) v->ref_count--;
-  else if (v->ref_count != STATIC_REF) release(v);
+static inline void zrt_release(ZoxVal v) {
+  release(v);
 }
 
-static inline void zrt_release_opt(RuntimeVal *v) {
-  if (v) zrt_release(v);
+static inline void zrt_release_opt(ZoxVal v) {
+  release(v);
 }
 
 /* The module or global scope a (possibly nested) scope belongs to. */
@@ -39,8 +38,8 @@ static inline Environment *zrt_top(Environment *env) {
   return env;
 }
 
-static inline RuntimeVal *zrt_ident(Environment *env, const char *name) {
-  RuntimeVal *v = lookup_var(env, name);
+static inline ZoxVal zrt_ident(Environment *env, const char *name) {
+  ZoxVal v = lookup_var(env, name);
   zrt_retain(v);
   return v;
 }
@@ -66,9 +65,9 @@ static inline int zrt_loop_cf(void) {
 }
 
 /* After a statement of a function body: a pending return replaces *last. */
-static inline int zrt_fn_cf(RuntimeVal **last) {
+static inline int zrt_fn_cf(ZoxVal *last) {
   if (cf_signal == CF_RETURN) {
-    RuntimeVal *old = *last;
+    ZoxVal old = *last;
     *last = cf_take_return_val();
     zrt_release(old);
     cf_signal = CF_NONE;
@@ -78,7 +77,7 @@ static inline int zrt_fn_cf(RuntimeVal **last) {
 }
 
 /* A scoped block catches `_>>`: the returned value becomes the block's value. */
-static inline void zrt_block_catch(RuntimeVal **last) {
+static inline void zrt_block_catch(ZoxVal *last) {
   if (cf_signal == CF_RETURN) {
     zrt_release(*last);
     *last = cf_take_return_val();
@@ -86,96 +85,91 @@ static inline void zrt_block_catch(RuntimeVal **last) {
   }
 }
 
-/* Consumes v (NULL means nil). */
-void zrt_return(RuntimeVal *v);
-/* `>>+ v` / `>>- v`: returns {key: v}. Consumes v (NULL means nil). */
-void zrt_result_return(RuntimeVal *v, const char *key);
-/* `expr!?`. Consumes v. */
-RuntimeVal *zrt_unwrap(RuntimeVal *v);
-/* Borrows both. */
-int zrt_match(RuntimeVal *target, RuntimeVal *cond);
+/* Clears any pending control-flow signal when a direct return takes over. */
+static inline void zrt_clear_cf(void) {
+  if (!ZRT_LIKELY(cf_signal == CF_NONE)) {
+    if (cf_signal == CF_RETURN && !zox_is_empty(cf_return_val)) {
+      zrt_release(cf_return_val);
+      cf_return_val = ZOX_EMPTY;
+    }
+    cf_signal = CF_NONE;
+  }
+}
 
-/* ---- Conditions ------------------------------------------------------------ */
+/* Consumes v (ZOX_EMPTY means nil). */
+void zrt_return(ZoxVal v);
+/* Consumes v (ZOX_EMPTY means nil) and returns a {key: v} Result dictionary. */
+ZoxVal zrt_make_result(ZoxVal v, const char *key);
+/* `>>+ v` / `>>- v`: returns {key: v}. Consumes v (ZOX_EMPTY means nil). */
+void zrt_result_return(ZoxVal v, const char *key);
+/* `expr!?`. Consumes v. */
+ZoxVal zrt_unwrap(ZoxVal v);
+/* Borrows both. */
+int zrt_match(ZoxVal target, ZoxVal cond);
+
+/* ---- Conditions ---------------------------------------------------------- */
 
 /* The condition of `?`, `#` or `@`. Consumes v when vo. */
-static inline int zrt_cond(RuntimeVal *v, int vo, const char *error_message) {
-  if (v->type != BOOLEAN_T) error(error_message);
-  int result = ((BooleanVal *)v)->value;
-  if (vo) zrt_release(v);
-  return result;
+static inline int zrt_cond(ZoxVal v, int vo, const char *error_message) {
+  if (!ZRT_LIKELY(zox_is_bool(v))) {
+    if (vo) zrt_release(v);
+    error(error_message);
+  }
+  return zox_as_bool(v);
 }
 
-/* ---- Numbers ------------------------------------------------------------- */
-
-static inline double zrt_num(RuntimeVal *v) {
-  return ((NumberVal *)v)->value;
-}
-
-static inline RuntimeVal *zrt_new_num(double d) {
-  return (RuntimeVal *)MK_NUMBER(d);
-}
+/* ---- Numbers & Operators ------------------------------------------------- */
 
 /* Operators. a and b are borrowed unless ao/bo say the helper owns them; owned
    operands are released here. Anything but number-with-number goes through the
    evaluator's own operator table, so both paths agree. */
-RuntimeVal *zrt_binop(RuntimeVal *a, RuntimeVal *b, int ao, int bo, const char *op);
+ZoxVal zrt_binop(ZoxVal a, ZoxVal b, int ao, int bo, const char *op);
 
-#define ZRT_BOTH_NUM(a, b) ZRT_LIKELY((a)->type == NUMBER_T && (b)->type == NUMBER_T)
-#define ZRT_DROP(a, b, ao, bo) do { if (ao) zrt_release(a); if (bo) zrt_release(b); } while (0)
+#define ZRT_BOTH_NUM(a, b) ZRT_LIKELY(zox_is_num(a) && zox_is_num(b))
 
-#define ZRT_DEF_ARITH(fn, expr, opstr)                                          \
-  static inline RuntimeVal *fn(RuntimeVal *a, RuntimeVal *b, int ao, int bo) { \
-    if (ZRT_BOTH_NUM(a, b)) {                                                   \
-      double x = zrt_num(a), y = zrt_num(b);                                    \
-      RuntimeVal *r = zrt_new_num(expr);                                        \
-      ZRT_DROP(a, b, ao, bo);                                                   \
-      return r;                                                                 \
-    }                                                                           \
-    return zrt_binop(a, b, ao, bo, opstr);                                      \
+#define ZRT_DEF_ARITH(fn, expr, opstr)                             \
+  static inline ZoxVal fn(ZoxVal a, ZoxVal b, int ao, int bo) {    \
+    if (ZRT_BOTH_NUM(a, b)) {                                      \
+      double x = zox_as_num(a), y = zox_as_num(b);                 \
+      return zox_num(expr);                                        \
+    }                                                              \
+    return zrt_binop(a, b, ao, bo, opstr);                         \
   }
 
 ZRT_DEF_ARITH(zrt_add, x + y, "+")
 ZRT_DEF_ARITH(zrt_sub, x - y, "-")
 ZRT_DEF_ARITH(zrt_mul, x * y, "*")
 
-static inline RuntimeVal *zrt_div(RuntimeVal *a, RuntimeVal *b, int ao, int bo) {
-  if (ZRT_BOTH_NUM(a, b) && zrt_num(b) != 0) {
-    RuntimeVal *r = zrt_new_num(zrt_num(a) / zrt_num(b));
-    ZRT_DROP(a, b, ao, bo);
-    return r;
+static inline ZoxVal zrt_div(ZoxVal a, ZoxVal b, int ao, int bo) {
+  if (ZRT_BOTH_NUM(a, b) && zox_as_num(b) != 0) {
+    return zox_num(zox_as_num(a) / zox_as_num(b));
   }
   return zrt_binop(a, b, ao, bo, "/");
 }
 
-static inline RuntimeVal *zrt_mod(RuntimeVal *a, RuntimeVal *b, int ao, int bo) {
-  if (ZRT_BOTH_NUM(a, b) && (int)zrt_num(b) != 0) {
-    RuntimeVal *r = zrt_new_num((int)zrt_num(a) % (int)zrt_num(b));
-    ZRT_DROP(a, b, ao, bo);
-    return r;
+static inline ZoxVal zrt_mod(ZoxVal a, ZoxVal b, int ao, int bo) {
+  if (ZRT_BOTH_NUM(a, b) && (int)zox_as_num(b) != 0 && (int)zox_as_num(b) != -1) {
+    return zox_num((int)zox_as_num(a) % (int)zox_as_num(b));
   }
   return zrt_binop(a, b, ao, bo, "%");
 }
 
 /* Comparisons: a value (zrt_lt) or, for conditions, straight to an int
    (zrt_test_lt) without materializing the boolean. */
-#define ZRT_DEF_CMP(name, cop, opstr)                                                  \
-  static inline RuntimeVal *zrt_##name(RuntimeVal *a, RuntimeVal *b, int ao, int bo) { \
-    if (ZRT_BOTH_NUM(a, b)) {                                                          \
-      RuntimeVal *r = (RuntimeVal *)MK_BOOL(zrt_num(a) cop zrt_num(b));                \
-      ZRT_DROP(a, b, ao, bo);                                                          \
-      return r;                                                                        \
-    }                                                                                  \
-    return zrt_binop(a, b, ao, bo, opstr);                                             \
-  }                                                                                    \
-  static inline int zrt_test_##name(RuntimeVal *a, RuntimeVal *b, int ao, int bo,      \
-                                    const char *msg) {                                 \
-    if (ZRT_BOTH_NUM(a, b)) {                                                          \
-      int r = zrt_num(a) cop zrt_num(b);                                               \
-      ZRT_DROP(a, b, ao, bo);                                                          \
-      return r;                                                                        \
-    }                                                                                  \
-    RuntimeVal *v = zrt_binop(a, b, ao, bo, opstr);                                    \
-    return zrt_cond(v, 1, msg);                                                        \
+#define ZRT_DEF_CMP(name, cop, opstr)                                        \
+  static inline ZoxVal zrt_##name(ZoxVal a, ZoxVal b, int ao, int bo) {      \
+    if (ZRT_BOTH_NUM(a, b)) {                                                \
+      return zox_bool(zox_as_num(a) cop zox_as_num(b));                      \
+    }                                                                        \
+    return zrt_binop(a, b, ao, bo, opstr);                                   \
+  }                                                                          \
+  static inline int zrt_test_##name(ZoxVal a, ZoxVal b, int ao, int bo,      \
+                                    const char *msg) {                       \
+    if (ZRT_BOTH_NUM(a, b)) {                                                \
+      return zox_as_num(a) cop zox_as_num(b);                                \
+    }                                                                        \
+    ZoxVal v = zrt_binop(a, b, ao, bo, opstr);                               \
+    return zrt_cond(v, 1, msg);                                              \
   }
 
 ZRT_DEF_CMP(lt, <, "<")
@@ -186,61 +180,213 @@ ZRT_DEF_CMP(eq, ==, "==")
 ZRT_DEF_CMP(ne, !=, "!=")
 
 /* Unary operator on a borrowed (vo = 0) or owned (vo = 1) operand. */
-RuntimeVal *zrt_unary_op(RuntimeVal *v, int vo, const char *op);
+ZoxVal zrt_unary_op(ZoxVal v, int vo, const char *op);
 
-static inline RuntimeVal *zrt_neg(RuntimeVal *v, int vo) {
-  if (ZRT_LIKELY(v->type == NUMBER_T)) {
-    RuntimeVal *r = zrt_new_num(-zrt_num(v));
-    if (vo) zrt_release(v);
-    return r;
+static inline ZoxVal zrt_neg(ZoxVal v, int vo) {
+  if (ZRT_LIKELY(zox_is_num(v))) {
+    return zox_num(-zox_as_num(v));
   }
   return zrt_unary_op(v, vo, "-");
 }
 
 /* `place << rhs`: appends in place to the value in slot. Consumes rhs. */
-RuntimeVal *zrt_append_place(RuntimeVal **slot, RuntimeVal *rhs, const char *op);
+ZoxVal zrt_append_place(ZoxVal *slot, ZoxVal rhs, const char *op);
 /* `expr << rhs` where expr is not a place. Consumes lhs and rhs. */
-RuntimeVal *zrt_append_value(RuntimeVal *lhs, RuntimeVal *rhs, const char *op);
+ZoxVal zrt_append_value(ZoxVal lhs, ZoxVal rhs, const char *op);
 
-/* ---- Collections (every operand is borrowed) ------------------------------ */
+static inline void zrt_make_unique(ZoxVal *slot) {
+  ZoxVal val = *slot;
+  if (ZRT_LIKELY(!zox_is_obj(val) || zox_as_obj(val)->ref_count <= 1)) return;
+  slot_make_unique(slot);
+}
 
-void zrt_dict_literal_set(DictVal *dict, RuntimeVal *key, RuntimeVal *value);
+static inline void zrt_append_place_void(ZoxVal *slot, ZoxVal rhs) {
+  ZoxVal lhs = *slot;
+  if (ZRT_LIKELY(zox_is_list(lhs) && zox_as_obj(lhs)->ref_count == 1)) {
+    ListVal *list = zox_as_list(lhs);
+    if (!ZRT_LIKELY(list->size < list->capacity)) {
+      list_reserve(list, list->capacity * 2 + 1);
+    }
+    list->items[list->size++] = rhs;
+    return;
+  }
+  ZoxVal r = zrt_append_place(slot, rhs, "<<");
+  zrt_release(r);
+}
+
+static inline ZoxVal zrt_append_place_fast(ZoxVal *slot, ZoxVal rhs) {
+  ZoxVal lhs = *slot;
+  if (ZRT_LIKELY(zox_is_list(lhs) && zox_as_obj(lhs)->ref_count == 1)) {
+    ListVal *list = zox_as_list(lhs);
+    if (!ZRT_LIKELY(list->size < list->capacity)) {
+      list_reserve(list, list->capacity * 2 + 1);
+    }
+    list->items[list->size++] = rhs;
+    zrt_retain(lhs);
+    return lhs;
+  }
+  return zrt_append_place(slot, rhs, "<<");
+}
+
+/* ---- Collections (every operand is borrowed) ----------------------------- */
+
+void zrt_dict_literal_set(DictVal *dict, ZoxVal key, ZoxVal value);
 /* Checks coll and start, returns the start index. */
-int zrt_index_idx(RuntimeVal *coll, RuntimeVal *start, int is_slice);
+int zrt_index_idx(ZoxVal coll, ZoxVal start, int is_slice);
 /* The end of a slice. */
-int zrt_num_int(RuntimeVal *v);
+int zrt_num_int(ZoxVal v);
 /* coll[idx]; idx comes from zrt_index_idx. */
-RuntimeVal *zrt_index_get(RuntimeVal *coll, int idx);
+ZoxVal zrt_index_get(ZoxVal coll, int idx);
 /* coll[start:end]. */
-RuntimeVal *zrt_slice(RuntimeVal *coll, int start, int has_end, int end);
-void zrt_check_dict(RuntimeVal *v);
+ZoxVal zrt_slice(ZoxVal coll, int start, int has_end, int end);
+
+static inline void zrt_check_dict(ZoxVal v) {
+  if (!ZRT_LIKELY(zox_is_dict(v))) error("Attempted to key a non-dict value.\n");
+}
+
 /* dict{key}. */
-RuntimeVal *zrt_dict_get(RuntimeVal *dict, RuntimeVal *key);
-/* obj.member. */
-RuntimeVal *zrt_member_get(RuntimeVal *obj, const char *member);
+ZoxVal zrt_dict_get(ZoxVal dict, ZoxVal key);
 
-/* ---- Writes ---------------------------------------------------------------- */
+static inline ZoxVal zrt_dict_get_cstr(ZoxVal dict, const char *key) {
+  DictVal *d = zox_as_dict(dict);
+  size_t mask = d->capacity - 1;
+  size_t index = hash_fnv1a(key) & mask;
+  while (d->entries[index].key != NULL) {
+    if (strcmp(d->entries[index].key, key) == 0) {
+      ZoxVal v = d->entries[index].value;
+      zrt_retain(v);
+      return v;
+    }
+    index = (index + 1) & mask;
+  }
+  return MK_NIL();
+}
 
-int zrt_index_num(RuntimeVal *v);
+/* Inline cache for struct field lookup (keyed by monotonic TypeVal.type_id). */
+typedef struct {
+  uint64_t type_id;
+  size_t   index;
+} ZrtFieldIC;
+
+/* obj.member (slow path). */
+ZoxVal zrt_member_get(ZoxVal obj, const char *member);
+
+static inline ZoxVal zrt_member_get_ic(ZoxVal obj, const char *member, ZrtFieldIC *ic) {
+  if (ZRT_LIKELY(zox_is_struct(obj))) {
+    StructVal *sv = zox_as_struct(obj);
+    TypeVal *td = sv->type_def;
+    if (ZRT_LIKELY(td->type_id == ic->type_id)) {
+      ZoxVal v = sv->values[ic->index];
+      zrt_retain(v);
+      return v;
+    }
+    for (size_t i = 0; i < td->field_count; i++) {
+      if (strcmp(td->fields[i], member) == 0) {
+        ic->type_id = td->type_id;
+        ic->index = i;
+        ZoxVal v = sv->values[i];
+        zrt_retain(v);
+        return v;
+      }
+    }
+  }
+  return zrt_member_get(obj, member);
+}
+
+static inline ZoxVal *zrt_member_slot_ic(ZoxVal obj, const char *member, ZrtFieldIC *ic) {
+  if (ZRT_LIKELY(zox_is_struct(obj))) {
+    StructVal *sv = zox_as_struct(obj);
+    TypeVal *td = sv->type_def;
+    if (ZRT_LIKELY(td->type_id == ic->type_id)) {
+      return &sv->values[ic->index];
+    }
+    for (size_t i = 0; i < td->field_count; i++) {
+      if (strcmp(td->fields[i], member) == 0) {
+        ic->type_id = td->type_id;
+        ic->index = i;
+        return &sv->values[i];
+      }
+    }
+  }
+  return member_slot(obj, member);
+}
+
+/* ---- Writes -------------------------------------------------------------- */
+
+int zrt_index_num(ZoxVal v);
 /* The dict key for v, to be handed to one of the two helpers below. */
-char *zrt_key_string(RuntimeVal *v);
+char *zrt_key_string(ZoxVal v);
 /* Slot of dict{key} for a write further down the path. Frees key. */
-RuntimeVal **zrt_dict_slot(RuntimeVal *dict, char *key);
+ZoxVal *zrt_dict_slot(ZoxVal dict, char *key);
+ZoxVal *zrt_dict_slot_cstr(ZoxVal dict, const char *key);
 /* target{key} = value. Frees key, borrows value. */
-void zrt_dict_store(RuntimeVal *target, char *key, RuntimeVal *value,
+void zrt_dict_store(ZoxVal target, char *key, ZoxVal value,
                     const char *error_message);
-void zrt_check_index_target(RuntimeVal *target);
+
+static inline void zrt_dict_store_cstr(ZoxVal target, const char *key,
+                                       ZoxVal value, int consume_value,
+                                       const char *error_message) {
+  if (!ZRT_LIKELY(zox_is_dict(target))) error(error_message);
+  DictVal *d = zox_as_dict(target);
+  if (ZRT_LIKELY(d->size * 4 <= d->capacity * 3)) {
+    size_t mask = d->capacity - 1;
+    size_t index = hash_fnv1a(key) & mask;
+    while (d->entries[index].key != NULL) {
+      if (strcmp(d->entries[index].key, key) == 0) {
+        ZoxVal old = d->entries[index].value;
+        d->entries[index].value = value;
+        if (!consume_value) zrt_retain(value);
+        zrt_release(old);
+        return;
+      }
+      index = (index + 1) & mask;
+    }
+  }
+  dict_set_val(d, key, value);
+  if (consume_value) zrt_release(value);
+}
+
+void zrt_check_index_target(ZoxVal target);
 
 /* ---- Functions ----------------------------------------------------------- */
 
-RuntimeVal *zrt_func_def(Environment *env, const char *name, char **params,
-                         size_t param_count, ZoxCompiledFn compiled);
-/* Checks callee and argument count before the arguments are evaluated.
-   Returns nonzero when the callee updates its first argument in place. */
-int zrt_call_prepare(RuntimeVal *callee, size_t arg_count);
-/* Consumes callee and every argument. arg0_is_place: args[0] was resolved as a
-   place, so it is already uniquely owned. */
-RuntimeVal *zrt_call(RuntimeVal *callee, Environment *env, RuntimeVal **args,
+ZoxVal zrt_func_def(Environment *env, const char *name, char **params,
+                    size_t param_count, ZoxCompiledFn compiled);
+/* Slow paths for calls (errors, interpreted functions, builtins). */
+int zrt_call_prepare_slow(ZoxVal callee, size_t arg_count);
+ZoxVal zrt_call_slow(ZoxVal callee, Environment *env, ZoxVal *args,
                      size_t arg_count, int arg0_is_place);
+
+/* Checks callee and argument count; returns nonzero when the callee is a
+   builtin that mutates its first argument in place. Borrows callee. */
+static inline int zrt_call_prepare(ZoxVal callee, size_t arg_count) {
+  if (ZRT_LIKELY(zox_is_func(callee))) {
+    FunctionVal *func = zox_as_func(callee);
+    if (ZRT_LIKELY(arg_count == func->param_count)) {
+      return func->builtin_func != NULL && func->mutates_arg0;
+    }
+  } else if (zox_is_type_def(callee)) {
+    if (ZRT_LIKELY(arg_count == zox_as_type(callee)->field_count)) return 0;
+  }
+  return zrt_call_prepare_slow(callee, arg_count);
+}
+
+/* Consumes callee and every element of args. */
+static inline ZoxVal zrt_call(ZoxVal callee, Environment *env, ZoxVal *args,
+                              size_t arg_count, int arg0_is_place) {
+  if (ZRT_LIKELY(zox_is_func(callee))) {
+    FunctionVal *func = zox_as_func(callee);
+    if (ZRT_LIKELY(func->compiled != NULL)) {
+      ZoxVal result = func->compiled(func->env, args);
+      zrt_release(callee);
+      return result;
+    }
+  } else if (zox_is_type_def(callee)) {
+    ZoxVal result = ZOX_OBJ(MK_STRUCT_COPY_VALUES(zox_as_type(callee), args));
+    zrt_release(callee);
+    return result;
+  }
+  return zrt_call_slow(callee, env, args, arg_count, arg0_is_place);
+}
 
 #endif /* ZOX_RT_H */

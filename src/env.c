@@ -31,29 +31,56 @@ static Environment **all_envs = NULL;
 static size_t all_envs_count = 0;
 static size_t all_envs_cap = 0;
 
-static void detach_val_env(RuntimeVal *val);
+static void detach_val_env(ZoxVal val);
 static int find_entry_index(Environment *env, const char *varname, size_t *index_out);
 
-static void cleanup_full_env(Environment *env) {
+static void release_env_entry(Environment *env, ZoxVal val) {
+  if (!zox_is_obj(val) || zox_as_obj(val) != env->weak_self) release(val);
+}
+
+static void free_entry_key(HashEntry *entry) {
+  if (entry->key && entry->key != entry->inline_key) {
+    zox_free_buf(ZOX_BUF_STRING, entry->key);
+  }
+  entry->key = NULL;
+}
+
+static void set_entry_key(HashEntry *entry, const char *varname) {
+  size_t len = strlen(varname);
+  if (len < sizeof(entry->inline_key)) {
+    memcpy(entry->inline_key, varname, len + 1);
+    entry->key = entry->inline_key;
+  } else {
+    entry->key = zox_strdup_buf(ZOX_BUF_STRING, varname);
+  }
+}
+
+static void clear_env_entries(Environment *env) {
+  if (env->size == 0) return;
+  size_t remaining = env->size;
   for (size_t i = 0; i < env->capacity; i++) {
     if (env->entries[i].key != NULL) {
-      zox_free_buf(ZOX_BUF_STRING, env->entries[i].key);
-      if (env->entries[i].value != env->weak_self) release(env->entries[i].value);
+      free_entry_key(&env->entries[i]);
+      release_env_entry(env, env->entries[i].value);
+      env->entries[i].value = ZOX_EMPTY;
+      if (--remaining == 0) break;
     }
   }
+  env->size = 0;
+}
+
+static void cleanup_full_env(Environment *env) {
   if (env->entries) {
+    clear_env_entries(env);
     zox_free_buf(ZOX_BUF_ENV_ENTRIES, env->entries);
     env->entries = NULL;
   }
-  
+
   if (env->owned_program) {
     free_program((Program *)env->owned_program);
     env->owned_program = NULL;
   }
-  if (env->scope_name) {
-    zox_free_buf(ZOX_BUF_SCOPE_NAME, env->scope_name);
-    env->scope_name = NULL;
-  }
+  env->scope_name = NULL;
 #ifndef _WIN32
   for (size_t i = 0; i < env->so_handle_count; i++) {
     dlclose(env->so_handles[i]);
@@ -94,7 +121,7 @@ static void env_pool_cleanup(void *ptr) {
   }
 }
 
-Environment *create_environment(Environment *parent, char *scope_name) {
+Environment *create_environment(Environment *parent, const char *scope_name) {
   static int cleanup_registered = 0;
   if (!cleanup_registered) {
     zox_alloc_set_cleanup_fn(ZOX_ALLOC_ENV, env_pool_cleanup);
@@ -106,26 +133,46 @@ Environment *create_environment(Environment *parent, char *scope_name) {
 
   if (!env->entries) {
     env->capacity = INITIAL_CAPACITY;
+    env->size     = 0;
     env->entries  = (HashEntry *)zox_calloc_buf(
         ZOX_BUF_ENV_ENTRIES, env->capacity, sizeof(HashEntry), "env entries");
-  } else {
-    env->size = 0;
-    memset(env->entries, 0, env->capacity * sizeof(HashEntry));
   }
-  
-  env->scope_name = scope_name ? zox_strdup_buf(ZOX_BUF_SCOPE_NAME, scope_name) : NULL;
-  env->ref_count  = 1;
-  env->owned_program = NULL;
+  /* Pooled envs always return with size == 0 and every entry key == NULL. */
+
+  env->scope_name      = scope_name;
+  env->ref_count       = 1;
+  env->owned_program   = NULL;
   env->so_handles      = NULL;
   env->so_handle_count = 0;
   env->registry_index  = 0;
   env->is_toplevel     = 0;
   env->frozen          = 0;
   env->weak_self       = NULL;
-  
+
   if (parent) retain_env(parent);
   register_env(env);
   return env;
+}
+
+/* Clears all bindings in an unshared loop Environment so it can be reused
+   for the next iteration without returning it to the pool. */
+void reset_environment(Environment *env) {
+  clear_env_entries(env);
+  env->weak_self = NULL;
+  if (env->owned_program) {
+    free_program((Program *)env->owned_program);
+    env->owned_program = NULL;
+  }
+#ifndef _WIN32
+  for (size_t i = 0; i < env->so_handle_count; i++) {
+    dlclose(env->so_handles[i]);
+  }
+  if (env->so_handles) {
+    zox_free_buf(ZOX_BUF_MISC, env->so_handles);
+    env->so_handles = NULL;
+  }
+  env->so_handle_count = 0;
+#endif
 }
 
 void retain_env(Environment *env) {
@@ -136,23 +183,13 @@ static void destroy_environment(Environment *env) {
   /* Step 1: Unregister BEFORE any cleanup or pooling. */
   unregister_env(env);
 
-  for (size_t i = 0; i < env->capacity; i++) {
-    if (env->entries[i].key != NULL) {
-      zox_free_buf(ZOX_BUF_STRING, env->entries[i].key);
-      if (env->entries[i].value != env->weak_self) release(env->entries[i].value);
-      env->entries[i].key = NULL;
-      env->entries[i].value = NULL;
-    }
-  }
-  
+  clear_env_entries(env);
+
   if (env->owned_program) {
     free_program((Program *)env->owned_program);
     env->owned_program = NULL;
   }
-  if (env->scope_name) {
-    zox_free_buf(ZOX_BUF_SCOPE_NAME, env->scope_name);
-    env->scope_name = NULL;
-  }
+  env->scope_name = NULL;
 #ifndef _WIN32
   for (size_t i = 0; i < env->so_handle_count; i++) {
     dlclose(env->so_handles[i]);
@@ -183,24 +220,25 @@ static void break_env_internal(Environment *env) {
   }
 }
 
-static void detach_val_env(RuntimeVal *val) {
-  if (!val) return;
-  if (val->type == FUNCTION_T) {
-    ((FunctionVal *)val)->env = NULL;
-  } else if (val->type == LIST_T) {
-    ListVal *lv = (ListVal *)val;
+static void detach_val_env(ZoxVal val) {
+  if (!zox_is_obj(val)) return;
+  ZoxObj *obj = zox_as_obj(val);
+  if (obj->type == FUNCTION_T) {
+    ((FunctionVal *)obj)->env = NULL;
+  } else if (obj->type == LIST_T) {
+    ListVal *lv = (ListVal *)obj;
     for (size_t i = 0; i < lv->size; i++) {
       detach_val_env(lv->items[i]);
     }
-  } else if (val->type == DICT_T) {
-    DictVal *dv = (DictVal *)val;
+  } else if (obj->type == DICT_T) {
+    DictVal *dv = (DictVal *)obj;
     for (size_t i = 0; i < dv->capacity; i++) {
       if (dv->entries[i].key != NULL) {
         detach_val_env(dv->entries[i].value);
       }
     }
-  } else if (val->type == STRUCT_T) {
-    StructVal *sv = (StructVal *)val;
+  } else if (obj->type == STRUCT_T) {
+    StructVal *sv = (StructVal *)obj;
     for (size_t i = 0; i < sv->type_def->field_count; i++) {
       detach_val_env(sv->values[i]);
     }
@@ -208,14 +246,15 @@ static void detach_val_env(RuntimeVal *val) {
 }
 
 static int find_entry_index(Environment *env, const char *varname, size_t *index_out) {
-  size_t index = hash(varname, env->capacity);
+  size_t mask = env->capacity - 1;
+  size_t index = hash_fnv1a(varname) & mask;
 
   while (env->entries[index].key != NULL) {
     if (strcmp(env->entries[index].key, varname) == 0) {
       *index_out = index;
       return 1;
     }
-    index = (index + 1) % env->capacity;
+    index = (index + 1) & mask;
   }
 
   *index_out = index;
@@ -251,15 +290,19 @@ void free_environment(Environment *env) {
 static void resize_hash_table(Environment *env) {
   size_t old_capacity = env->capacity;
   size_t new_capacity = old_capacity * 2;
+  size_t mask = new_capacity - 1;
   HashEntry *new_entries = (HashEntry *)zox_calloc_buf(
       ZOX_BUF_ENV_ENTRIES, new_capacity, sizeof(HashEntry), "resize_hash_table");
 
   for (size_t i = 0; i < old_capacity; i++) {
     if (env->entries[i].key != NULL) {
-      size_t index = hash(env->entries[i].key, new_capacity);
+      size_t index = hash_fnv1a(env->entries[i].key) & mask;
       while (new_entries[index].key != NULL)
-        index = (index + 1) % new_capacity;
+        index = (index + 1) & mask;
       new_entries[index] = env->entries[i];
+      if (env->entries[i].key == env->entries[i].inline_key) {
+        new_entries[index].key = new_entries[index].inline_key;
+      }
     }
   }
 
@@ -268,10 +311,10 @@ static void resize_hash_table(Environment *env) {
   env->capacity = new_capacity;
 }
 
-void declare_var(Environment *env, const char *varname, RuntimeVal *value) {
+void declare_var(Environment *env, const char *varname, ZoxVal value) {
   size_t index;
 
-  if ((float)env->size / env->capacity >= LOAD_FACTOR_THRESHOLD)
+  if (env->size * 4 >= env->capacity * 3)
     resize_hash_table(env);
 
   if (find_entry_index(env, varname, &index)) {
@@ -281,18 +324,18 @@ void declare_var(Environment *env, const char *varname, RuntimeVal *value) {
     error(error_message);
   }
 
-  env->entries[index].key   = zox_strdup_buf(ZOX_BUF_STRING, varname);
+  set_entry_key(&env->entries[index], varname);
   env->entries[index].value = value;
   retain(value);
   env->size++;
 }
 
-void declare_owned(Environment *env, const char *varname, RuntimeVal *value) {
+void declare_owned(Environment *env, const char *varname, ZoxVal value) {
   declare_var(env, varname, value);
   release(value);
 }
 
-void assign_var(Environment *env, const char *varname, RuntimeVal *value) {
+void assign_var(Environment *env, const char *varname, ZoxVal value) {
   Environment *current = env;
   size_t index;
 
@@ -306,7 +349,7 @@ void assign_var(Environment *env, const char *varname, RuntimeVal *value) {
         declare_var(prev, varname, value);
         return;
       }
-      if (current->entries[index].value == value) return;
+      if (zox_same(current->entries[index].value, value)) return;
       release(current->entries[index].value);
       current->entries[index].value = value;
       retain(value);
@@ -322,7 +365,7 @@ void assign_var(Environment *env, const char *varname, RuntimeVal *value) {
   error(error_message);
 }
 
-RuntimeVal *lookup_var(Environment *env, const char *varname) {
+ZoxVal lookup_var(Environment *env, const char *varname) {
   Environment *current = env;
   size_t index;
 
@@ -337,7 +380,7 @@ RuntimeVal *lookup_var(Environment *env, const char *varname) {
   snprintf(error_message, sizeof(error_message),
            "Value not found for variable %s\n", varname);
   error(error_message);
-  return NULL;
+  return ZOX_EMPTY;
 }
 
 Environment *resolve(Environment *env, const char *varname) {
@@ -357,7 +400,7 @@ Environment *resolve(Environment *env, const char *varname) {
   return NULL;
 }
 
-RuntimeVal **lookup_slot_mut(Environment *env, const char *varname) {
+ZoxVal *lookup_slot_mut(Environment *env, const char *varname) {
   Environment *current = env;
   Environment *prev = NULL;
   size_t index;
@@ -404,15 +447,16 @@ Environment *capture_environment(Environment *def_env) {
   return capture;
 }
 
-void capture_set_self(Environment *capture, const char *name, RuntimeVal *self) {
+void capture_set_self(Environment *capture, const char *name, ZoxObj *self) {
   size_t index;
   if (!capture || !capture->frozen || capture->weak_self) return;
+  ZoxVal self_val = ZOX_OBJ(self);
   if (find_entry_index(capture, name, &index)) {
     release(capture->entries[index].value);
-    capture->entries[index].value = self;
+    capture->entries[index].value = self_val;
   } else {
     /* declare_var retains; drop that ref so the capture does not own its function. */
-    declare_var(capture, name, self);
+    declare_var(capture, name, self_val);
     self->ref_count--;
   }
   capture->weak_self = self;

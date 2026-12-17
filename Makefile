@@ -48,12 +48,12 @@ RT_CFLAGS      ?= $(CFLAGS_RELEASE)
 LIB_SRCS := $(wildcard src/lib/*.c)
 LIB_SOS  := $(patsubst src/lib/%.c,lib/%.so,$(LIB_SRCS))
 
-.PHONY: all dev alloc-stats compiler runtime runtime-lto compiler-test compiler-test-lto test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
+.PHONY: all dev alloc-stats compiler runtime runtime-lto compiler-test compiler-test-lto process-test test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
 
 ## Build interpreter and compiler (default).
 all: $(BIN) zoxc
 
-$(BIN): $(SRCS) $(SRC_HEADERS) Makefile
+$(BIN): $(SRCS) $(SRC_HEADERS) $(wildcard src/native_modules/*.c) Makefile
 	$(CC) $(CFLAGS_RELEASE) -o $(BIN) $(SRCS) $(LIBS)
 
 ## Build AOT compiler binary and the runtime it links against.
@@ -83,10 +83,18 @@ $(RT_DIR)/%.o: src/%.c Makefile
 compiler-test: all
 	@bash scripts/test_compiler.sh
 	@python3 scripts/test_compiler_diagnostics.py
+	@python3 scripts/test_process.py
 
 compiler-test-lto: all runtime-lto
 	@ZOX_TEST_LTO=1 bash scripts/test_compiler.sh
 	@ZOX_TEST_LTO=1 python3 scripts/test_compiler_diagnostics.py
+	@ZOX_TEST_LTO=1 python3 scripts/test_process.py
+
+## Check process concurrency, diagnostics and resource cleanup on both runtimes.
+process-test: all
+	./$(BIN) tests/unit/process_module.zo
+	@bash scripts/test_compiler.sh tests/unit/process_module.zo examples/process.zo
+	@python3 scripts/test_process.py
 
 ## Build interpreter with AddressSanitizer.
 dev:
@@ -167,6 +175,7 @@ help:
 	@echo "  make alloc-stats - build core with allocator stats enabled"
 	@echo "  make compiler - build zoxc and its runtime (libzoxrt.a)"
 	@echo "  make compiler-test - compare zox vs zoxc on the examples and unit tests"
+	@echo "  make process-test - check process concurrency and resource cleanup"
 	@echo "  make runtime-lto - build the optional runtime for zoxc --lto"
 	@echo "  make compiler-test-lto - check equivalence and diagnostics with LTO"
 	@echo "  make libs     - build src/lib/*.c into lib/*.so"

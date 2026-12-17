@@ -182,6 +182,182 @@ int an_needs_env_list(Stmt **list, size_t count) {
   return 0;
 }
 
+/* ---- Does a nested function write to any variable outside its own scope? ----
+   A closure's capture Environment is frozen: writing to an outer variable
+   needs a mutable func_env frame to shadow-declare into. Read-only closures
+   (which only read captured variables and write only their own locals) can
+   keep their parameters and locals in C variables, with zero Environment. */
+
+typedef struct {
+  const char **locals;
+  size_t count;
+  size_t cap;
+  int writes_outer;
+} WritesCtx;
+
+static int wo_is_local(WritesCtx *c, const char *name) {
+  for (size_t i = 0; i < c->count; i++) {
+    if (!strcmp(c->locals[i], name)) return 1;
+  }
+  return 0;
+}
+
+static void wo_push(WritesCtx *c, const char *name) {
+  if (c->count == c->cap) {
+    c->cap = c->cap ? c->cap * 2 : 16;
+    c->locals = realloc(c->locals, c->cap * sizeof(const char *));
+  }
+  c->locals[c->count++] = name;
+}
+
+static const char *wo_lvalue_root(Expr *e) {
+  while (e) {
+    switch (e->stmt.kind) {
+      case IdentifierAst: return ((Identifier *)e)->symbol;
+      case ListIndexAst:
+        if (((ListIndex *)e)->is_slice) return NULL;
+        e = ((ListIndex *)e)->list;
+        break;
+      case DictKeyAst:    e = ((DictKey *)e)->dict; break;
+      case MemberExprAst: e = ((MemberExpr *)e)->object; break;
+      default: return NULL;
+    }
+  }
+  return NULL;
+}
+
+static void wo_stmt(WritesCtx *c, Stmt *n);
+
+static void wo_list(WritesCtx *c, Stmt **list, size_t count) {
+  for (size_t i = 0; i < count && !c->writes_outer; i++) wo_stmt(c, list[i]);
+}
+
+static void wo_child(Stmt *child, ChildKind kind, void *data) {
+  WritesCtx *c = data;
+  if (c->writes_outer || kind == CH_FUNC) return;
+  size_t saved = c->count;
+  wo_stmt(c, child);
+  if (kind != CH_SAME) c->count = saved;
+}
+
+static void wo_stmt(WritesCtx *c, Stmt *n) {
+  if (!n || c->writes_outer) return;
+  switch (n->kind) {
+    case VarDeclarationAst: {
+      VarDeclaration *v = (VarDeclaration *)n;
+      wo_stmt(c, (Stmt *)v->value);
+      wo_push(c, v->varname);
+      return;
+    }
+    case AssignVarAst: {
+      AssignVar *a = (AssignVar *)n;
+      if (!wo_is_local(c, a->varname)) { c->writes_outer = 1; return; }
+      wo_stmt(c, (Stmt *)a->value);
+      return;
+    }
+    case AssignListVarAst: {
+      AssignListVar *a = (AssignListVar *)n;
+      if (!wo_is_local(c, a->varname)) { c->writes_outer = 1; return; }
+      wo_stmt(c, (Stmt *)a->value);
+      wo_stmt(c, (Stmt *)a->index);
+      return;
+    }
+    case AssignDictVarAst: {
+      AssignDictVar *a = (AssignDictVar *)n;
+      if (!wo_is_local(c, a->varname)) { c->writes_outer = 1; return; }
+      wo_stmt(c, (Stmt *)a->value);
+      wo_stmt(c, (Stmt *)a->key);
+      return;
+    }
+    case AssignListExprAst: {
+      AssignListExpr *a = (AssignListExpr *)n;
+      const char *root = wo_lvalue_root(a->target);
+      if (root && !wo_is_local(c, root)) { c->writes_outer = 1; return; }
+      break;
+    }
+    case AssignDictExprAst: {
+      AssignDictExpr *a = (AssignDictExpr *)n;
+      const char *root = wo_lvalue_root(a->target);
+      if (root && !wo_is_local(c, root)) { c->writes_outer = 1; return; }
+      break;
+    }
+    case AssignMemberExprAst: {
+      AssignMemberExpr *a = (AssignMemberExpr *)n;
+      const char *root = wo_lvalue_root(a->object);
+      if (root && !wo_is_local(c, root)) { c->writes_outer = 1; return; }
+      break;
+    }
+    case BinaryExprAst: {
+      BinaryExpr *b = (BinaryExpr *)n;
+      if (!strcmp(b->operator, "<<")) {
+        const char *root = wo_lvalue_root(b->left);
+        if (root && !wo_is_local(c, root)) { c->writes_outer = 1; return; }
+      }
+      break;
+    }
+    case CallExprAst: {
+      CallExpr *call = (CallExpr *)n;
+      if (call->arg_count > 0) {
+        const char *root = wo_lvalue_root(call->arguments[0]);
+        if (root && !wo_is_local(c, root)) { c->writes_outer = 1; return; }
+      }
+      break;
+    }
+    case IfAst: {
+      IfExpr *ie = (IfExpr *)n;
+      size_t saved = c->count;
+      wo_stmt(c, (Stmt *)ie->condition);
+      wo_list(c, ie->body, ie->body_count);
+      c->count = saved;
+      if (ie->else_if) wo_stmt(c, (Stmt *)ie->else_if);
+      if (ie->else_body) {
+        wo_list(c, ie->else_body, ie->else_body_count);
+        c->count = saved;
+      }
+      return;
+    }
+    case ForAst: {
+      ForExpr *fe = (ForExpr *)n;
+      size_t saved = c->count;
+      wo_stmt(c, (Stmt *)fe->initialization);
+      wo_stmt(c, (Stmt *)fe->condition);
+      size_t body_saved = c->count;
+      wo_list(c, fe->body, fe->body_count);
+      c->count = body_saved;
+      wo_stmt(c, (Stmt *)fe->increment);
+      c->count = saved;
+      return;
+    }
+    case WhileAst: {
+      WhileExpr *we = (WhileExpr *)n;
+      size_t saved = c->count;
+      wo_stmt(c, (Stmt *)we->condition);
+      size_t body_saved = c->count;
+      wo_list(c, we->body, we->body_count);
+      c->count = body_saved;
+      c->count = saved;
+      return;
+    }
+    case ScopedBlockAst: {
+      ScopedBlockExpr *sb = (ScopedBlockExpr *)n;
+      size_t saved = c->count;
+      wo_list(c, sb->body, sb->body_count);
+      c->count = saved;
+      return;
+    }
+    default: break;
+  }
+  an_each_child(n, wo_child, c);
+}
+
+int an_writes_outer(FuncDef *node) {
+  WritesCtx c = {NULL, 0, 0, 0};
+  for (size_t i = 0; i < node->param_count; i++) wo_push(&c, node->params[i]);
+  wo_list(&c, node->body, node->body_count);
+  free(c.locals);
+  return c.writes_outer;
+}
+
 /* ---- Can a statement set a control-flow signal? ---------------------------- */
 
 static void sig_child(Stmt *child, ChildKind kind, void *data) {
@@ -238,6 +414,17 @@ int an_is_pure(Stmt *n) {
   int pure = 1;
   an_each_child(n, pure_child, &pure);
   return pure;
+}
+
+/* True when a top-level statement cannot invoke any user function. */
+int an_stmt_cannot_call(Stmt *n) {
+  if (!n) return 1;
+  switch (n->kind) {
+    case FuncDefAst:
+    case TypeDeclarationAst: return 1;
+    case VarDeclarationAst:  return an_is_pure((Stmt *)((VarDeclaration *)n)->value);
+    default:                 return an_is_pure(n);
+  }
 }
 
 /* ---- Names ------------------------------------------------------------------ */
@@ -299,13 +486,22 @@ void an_collect_names(Codegen *cg, Program *program) {
   for (size_t i = 0; i < program->body_count; i++) scan(cg, program->body[i]);
   for (size_t i = 0; i < program->body_count; i++) {
     Stmt *s = program->body[i];
-    if (s->kind != FuncDefAst) continue;
-    FuncDef *f = (FuncDef *)s;
-    NameInfo *ni = name_entry(cg, f->name);
-    if (ni->decls == 1 && !ni->assigned) {
-      ni->is_top_fn = 1;
-      ni->param_count = f->param_count;
-      ni->def_index = (int)i;
+    if (s->kind == FuncDefAst) {
+      FuncDef *f = (FuncDef *)s;
+      NameInfo *ni = name_entry(cg, f->name);
+      if (ni->decls == 1 && !ni->assigned) {
+        ni->is_top_fn = 1;
+        ni->param_count = f->param_count;
+        ni->def_index = (int)i;
+      }
+    } else if (s->kind == TypeDeclarationAst && cg->unit == 0) {
+      TypeDeclaration *td = (TypeDeclaration *)s;
+      NameInfo *ni = name_entry(cg, td->name);
+      if (ni->decls == 1 && !ni->assigned) {
+        ni->is_top_type = 1;
+        ni->field_count = td->field_count;
+        ni->def_index = (int)i;
+      }
     }
   }
 }

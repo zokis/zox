@@ -202,7 +202,7 @@ void zox_alloc_cleanup(void) {
 }
 
 static const char *kind_names[ZOX_ALLOC_KIND_COUNT] = {
-  "NumberVal", "StringVal", "ListVal", "DictVal",
+  "StringVal", "ListVal", "DictVal",
   "TypeVal", "StructVal", "FunctionVal", "Environment",
 };
 

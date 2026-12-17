@@ -15,9 +15,9 @@
 #include "malloc_safe.h"
 
 /* Runtime hooks required by external modules. */
-void        list_append_val(ListVal *list, RuntimeVal *item);
-void        dict_set_val(DictVal *dict, const char *key, RuntimeVal *value);
-RuntimeVal *zox_call_function(FunctionVal *func, Environment *env, RuntimeVal **args, size_t arg_count);
+void   list_append_val(ListVal *list, ZoxVal item);
+void   dict_set_val(DictVal *dict, const char *key, ZoxVal value);
+ZoxVal zox_call_function(FunctionVal *func, Environment *env, ZoxVal *args, size_t arg_count);
 
 /* Required external module entry point. */
 typedef void (*ZoxModuleInitFn)(Environment *env);

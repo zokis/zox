@@ -1,0 +1,74 @@
+~> string { toString };
+
+-# 1. Local try-block with Result propagation (!?)
+-# `!?` short-circuits only the scoped block, letting the caller recover locally.
+$ divide(a, b) {
+    ?(b == 0) { _>>! "division by zero" } : { _>>@ a / b }
+}
+
+$ compute_or_fallback(a, b, c) {
+    let res = |{
+        let first = divide(a, b)!?;
+        let second = divide(first, c)!?;
+        _>>@ second * 10
+    }|;
+
+    ?(is_err(res)) {
+        _>> "fallback: " + get_err(res)
+    };
+    _>> "ok: " + toString(get_ok(res))
+}
+
+println(compute_or_fallback(20, 2, 5));
+println(compute_or_fallback(20, 0, 5));
+println(compute_or_fallback(20, 2, 0));
+
+-# 2. Multi-statement arms in pattern matching (??)
+$ build_endpoint(env) {
+    _>> ?? (env) {
+        "prod" => |{
+            let host = "api.example.com";
+            let port = 443;
+            _>> "https://" + host + ":" + toString(port)
+        }|,
+        "local" => |{
+            let host = "localhost";
+            let port = 8080;
+            _>> "http://" + host + ":" + toString(port)
+        }|,
+        _ => "http://localhost:3000"
+    }
+}
+
+println(build_endpoint("prod"));
+println(build_endpoint("local"));
+
+-# 3. Early exit with a value from nested loops
+let matrix = {
+    {1, 2, 3},
+    {4, 5, 6},
+    {7, 8, 9}
+};
+
+let coords = |{
+    @(let r = 0; r < len(matrix); r = r + 1) {
+        @(let c = 0; c < len(matrix[r]); c = c + 1) {
+            ?(matrix[r][c] == 6) {
+                _>> {r, c}
+            }
+        }
+    };
+    _>> nil
+}|;
+
+println(coords);
+
+-# 4. Scoped initialization without leaking temporary values
+let summary = |{
+    let raw = {12, 5, 19, 8, 16};
+    let total = sum(raw);
+    let count = len(raw);
+    _>> ["total" -> total; "count" -> count; "avg" -> total / count]
+}|;
+
+println("avg=" + toString(summary{"avg"}))

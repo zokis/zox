@@ -47,22 +47,30 @@ semântica de valor (copy-on-write) e captura de closures.
    dentro (a closure captura todos os locais visíveis), `import`, `type`, ou um
    `let` que não roda exatamente uma vez por instância do escopo (condição ou
    incremento de laço, caso de `match`). Os demais guardam seus `let` em
-   `RuntimeVal *vN`. Nomes que não são locais estáticos (globais, builtins)
+   `ZoxVal vN`. Nomes que não são locais estáticos (globais, builtins)
    continuam por `lookup_var` no `Environment` mais próximo.
 2. **Operadores sem string.** `zrt_add`, `zrt_lt`, ... inline, com caminho
    rápido número com número; os demais casos caem em `zrt_binop`. Em `?`, `#` e
    `@`, comparações viram `zrt_test_*` e devolvem `int`, sem criar booleano.
-3. **Chamadas diretas.** Uma função definida no corpo do programa, com uma só
-   declaração do nome em todo o programa e sem `nome = ...`, é chamada por
-   `zd_N(ztop, args...)`, sem `FunctionVal`, lista de argumentos nem
-   `Environment` de argumentos. Só quando a definição já foi executada naquele
-   ponto (recursão, ou chamada textualmente depois da definição); referência
-   adiantada usa o caminho genérico.
-4. **Análise de sinais de controle.** Chamadas e imports também podem deixar
-   sinais pendentes. O primeiro comando de um bloco verifica sinais herdados
-   (inclusive de argumentos), e comandos posteriores sem efeito de controle
-   dispensam a verificação. Laços consomem `break`/`continue`, e blocos escopados
-   capturam retornos mesmo quando o sinal veio de fora.
+3. **Chamadas diretas (inclusive referências adiantadas).** Uma função definida
+   no corpo do programa, com uma só declaração do nome em todo o programa e sem
+   `nome = ...`, recebe protótipo antecipado e é chamada por `zd_N(ztop, args...)`,
+   sem `FunctionVal`, lista de argumentos nem `Environment` de argumentos. Para
+   chamadas a funções definidas mais adiante no arquivo (como recursão mútua),
+   o compilador emite chamada direta sem guarda quando nenhum comando
+   intermediário pode executar código de usuário, ou guarda por `zdef_N` no
+   programa principal para preservar erros e ordem de avaliação caso a chamada
+   ocorra antes da definição.
+4. **Análise de sinais de controle e retornos por `goto`.** Blocos e `match`
+   usam rótulos com `goto` (`zb_N`, `zm_N`, `zret_N`) em vez de `do { } while (0)`
+   com `break`. Em posição de comando dentro de funções e blocos escopados,
+   `_>>`, `_>>@` e `_>>!` limpam os escopos internos e saltam direto para
+   `zret_N`, sem passar por `cf_signal`/`cf_return_val`. Chamadas e imports
+   também podem deixar sinais pendentes: o primeiro comando de um bloco
+   verifica sinais herdados (inclusive de argumentos), e comandos posteriores
+   sem efeito de controle dispensam a verificação. Laços consomem
+   `break`/`continue`, e blocos escopados capturam retornos mesmo quando o
+   sinal veio de fora.
 5. **Módulos `.zo` compilados.** Um `import` que, em tempo de compilação,
    resolve para um `.zo` (mesma ordem de busca do interpretador, relativa ao
    diretório onde o `zoxc` roda) vira mais uma unidade no C gerado
@@ -74,11 +82,11 @@ semântica de valor (copy-on-write) e captura de closures.
    seguem resolvidos em tempo de execução.
 6. **Operandos emprestados.** Variável local ou global lida como operando não
    leva `retain`/`release` quando nada que roda antes do uso pode escrever nela
-   (`an_is_pure`). Literais numéricos são constantes estáticas
-   (`STATIC_REF`), sem alocação.
+   (`an_is_pure`). Literais numéricos são imediatos em `ZoxVal` e literais de
+   string são objetos estáticos (`STATIC_REF`), sem alocação.
 
 O gancho `FunctionVal.compiled` tem a forma
-`RuntimeVal *(*)(Environment *closure_env, RuntimeVal **args)`; quem chama
+`ZoxVal (*)(Environment *closure_env, ZoxVal *args)`; quem chama
 entrega as referências dos argumentos à função.
 
 ### Medição anterior às posições de erro (menor de 3 execuções, `-O2`)
@@ -101,9 +109,9 @@ Antes dessas otimizações o ganho era de 1,1x a 1,2x.
 - [x] `examples/`, `tests/unit/` e `tests/compiler/` dão a mesma saída e o mesmo
       status no interpretador e no binário (`bash scripts/test_compiler.sh`).
 - [x] C gerado sem erros de memória nem vazamentos próprios sob AddressSanitizer
-      (resta o vazamento de 16 bytes do `import math`, que o interpretador também
-      tem).
-- [x] Locais em C, operadores inline, chamadas diretas, sinais estáticos.
+      e Valgrind (incluindo `tests/unit/math_module.zo`).
+- [x] Locais em C, operadores inline, chamadas diretas (incluindo referências
+      adiantadas), sinais estáticos e retornos/saídas de bloco por `goto`.
 - [x] Arquivo, linha e coluna nos erros do código compilado, inclusive em
       funções de módulos importados; mensagens e posições comparadas às do
       interpretador nos testes de diagnóstico.
@@ -168,9 +176,6 @@ foi construído com IPO (`-flto=auto -fno-fat-lto-objects`).
 2. **Módulos nativos** (`lib/*.so`) ainda são carregados com `dlopen` em tempo
    de execução; linká-los estaticamente tornaria o binário autocontido também
    para eles.
-3. **Retornos por `goto`** em vez de `do { } while (0)` com `break`, e chamadas
-   diretas a funções definidas depois do ponto de uso (hoje caem no caminho
-   genérico).
 
 ## Limitações conhecidas
 

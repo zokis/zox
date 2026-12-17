@@ -13,12 +13,12 @@
 #include "values.h"
 #include "zox_alloc.h"
 
-extern char *runtime_value_to_string(RuntimeVal *val);
+extern char *runtime_value_to_string(ZoxVal val);
 
-static char *builtin_key_arg(RuntimeVal *arg, int *should_free) {
-  if (arg->type == STRING_T) {
+static char *builtin_key_arg(ZoxVal arg, int *should_free) {
+  if (zox_is_string(arg)) {
     *should_free = 0;
-    return ((StringVal *)arg)->value;
+    return zox_as_string(arg)->value;
   }
   *should_free = 1;
   char *key = dict_key_to_string(arg);
@@ -26,78 +26,77 @@ static char *builtin_key_arg(RuntimeVal *arg, int *should_free) {
   return key;
 }
 
-static RuntimeVal *result_dict_with_key(const char *key, RuntimeVal *value) {
+static ZoxVal result_dict_with_key(const char *key, ZoxVal value) {
   DictVal *res = MK_DICT(1);
   dict_set_val(res, key, value);
-  return (RuntimeVal *)res;
+  return ZOX_OBJ(res);
 }
 
-static RuntimeVal *result_lookup_or_default(RuntimeVal *arg, const char *key,
-                                            RuntimeVal *default_val) {
-  if (arg->type != DICT_T) return default_val;
-  RuntimeVal *val = dict_get_val((DictVal *)arg, key);
-  return val ? val : default_val;
+static ZoxVal result_lookup_or_default(ZoxVal arg, const char *key, ZoxVal default_val) {
+  if (!zox_is_dict(arg)) return default_val;
+  ZoxVal val = dict_get_val(zox_as_dict(arg), key);
+  return zox_is_empty(val) ? default_val : val;
 }
 
-RuntimeVal *builtin_sum(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_sum(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != LIST_T)
+  if (!zox_is_list(args[0]))
     error("The 'sum' function expects exactly one list argument.");
 
-  ListVal *list = (ListVal *)args[0];
+  ListVal *list = zox_as_list(args[0]);
   double   total = 0;
   for (size_t i = 0; i < list->size; i++) {
-    if (list->items[i]->type != NUMBER_T)
+    if (!zox_is_num(list->items[i]))
       error("The 'sum' function only supports lists of numbers.");
-    total += ((NumberVal *)list->items[i])->value;
+    total += zox_as_num(list->items[i]);
   }
-  return (RuntimeVal *)MK_NUMBER(total);
+  return MK_NUMBER(total);
 }
 
-static RuntimeVal *find_in_list(ListVal *list, RuntimeVal *target) {
+static ZoxVal find_in_list(ListVal *list, ZoxVal target) {
   for (size_t i = 0; i < list->size; i++) {
     if (compare_runtimeval(list->items[i], target))
-      return (RuntimeVal *)MK_NUMBER((double)i);
+      return MK_NUMBER((double)i);
   }
-  return (RuntimeVal *)MK_NUMBER(-1.0);
+  return MK_NUMBER(-1.0);
 }
 
-static RuntimeVal *find_in_string(StringVal *str, RuntimeVal *target) {
-  if (target->type != STRING_T)
+static ZoxVal find_in_string(StringVal *str, ZoxVal target) {
+  if (!zox_is_string(target))
     error("The 'find' function on a string expects a string search value.");
   const char *haystack = str->value;
-  const char *needle   = ((StringVal *)target)->value;
-  char *pos = strstr(haystack, needle);
-  if (pos) return (RuntimeVal *)MK_NUMBER((double)(pos - haystack));
-  return (RuntimeVal *)MK_NUMBER(-1.0);
+  const char *needle   = zox_as_string(target)->value;
+  const char *pos = strstr(haystack, needle);
+  if (pos) return MK_NUMBER((double)(pos - haystack));
+  return MK_NUMBER(-1.0);
 }
 
-RuntimeVal *builtin_find(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_find(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type == LIST_T) {
-    return find_in_list((ListVal *)args[0], args[1]);
-  } else if (args[0]->type == STRING_T) {
-    return find_in_string((StringVal *)args[0], args[1]);
+  if (zox_is_list(args[0])) {
+    return find_in_list(zox_as_list(args[0]), args[1]);
+  } else if (zox_is_string(args[0])) {
+    return find_in_string(zox_as_string(args[0]), args[1]);
   } else {
     error("The 'find' function is only supported for lists and strings.");
   }
-  return (RuntimeVal *)MK_NUMBER(-1.0);
+  return MK_NUMBER(-1.0);
 }
 
-RuntimeVal *builtin_keys(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_keys(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T)
+  if (!zox_is_dict(args[0]))
     error("The 'keys' function expects exactly one dictionary argument.");
 
-  return (RuntimeVal *)dict_to_keys((DictVal *)args[0]);
+  return ZOX_OBJ(dict_to_keys(zox_as_dict(args[0])));
 }
 
-RuntimeVal *builtin_values(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_values(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T)
+  if (!zox_is_dict(args[0]))
     error("The 'values' function expects exactly one dictionary argument.");
 
-  DictVal *dict = (DictVal *)args[0];
+  DictVal *dict = zox_as_dict(args[0]);
   ListVal *vals = MK_LIST(dict->size);
   for (size_t i = 0; i < dict->capacity; i++) {
     if (dict->entries[i].key != NULL) {
@@ -105,43 +104,43 @@ RuntimeVal *builtin_values(Environment *env, RuntimeVal **args, size_t arg_count
       retain(dict->entries[i].value);
     }
   }
-  return (RuntimeVal *)vals;
+  return ZOX_OBJ(vals);
 }
 
-RuntimeVal *builtin_has_key(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_has_key(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T)
+  if (!zox_is_dict(args[0]))
     error("The 'has_key' function expects a dictionary and a string key.");
 
   int should_free;
   char *key = builtin_key_arg(args[1], &should_free);
-  RuntimeVal *result = (RuntimeVal *)MK_BOOL(dict_find_entry((DictVal *)args[0], key) != NULL);
+  ZoxVal result = MK_BOOL(dict_find_entry(zox_as_dict(args[0]), key) != NULL);
   if (should_free) zox_free_buf(ZOX_BUF_DICT_KEY, key);
   return result;
 }
 
-RuntimeVal *builtin_get(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_get(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T)
+  if (!zox_is_dict(args[0]))
     error("The 'get' function expects a dictionary and a string key.");
 
   int should_free;
   char *key = builtin_key_arg(args[1], &should_free);
-  RuntimeVal *val = dict_get_val((DictVal *)args[0], key);
+  ZoxVal val = dict_get_val(zox_as_dict(args[0]), key);
   if (should_free) zox_free_buf(ZOX_BUF_DICT_KEY, key);
-  return val ? val : (RuntimeVal *)MK_NIL();
+  return zox_is_empty(val) ? MK_NIL() : val;
 }
 
-RuntimeVal *builtin_setdefault(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_setdefault(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T)
+  if (!zox_is_dict(args[0]))
     error("The 'setdefault' function expects a dictionary, a key, and a default value.");
 
   int should_free;
   char *key = builtin_key_arg(args[1], &should_free);
-  DictVal *dict = (DictVal *)args[0];
-  RuntimeVal *val = dict_get_val(dict, key);
-  if (!val) {
+  DictVal *dict = zox_as_dict(args[0]);
+  ZoxVal val = dict_get_val(dict, key);
+  if (zox_is_empty(val)) {
     dict_set_val(dict, key, args[2]);
     val = args[2];
     retain(val);
@@ -150,19 +149,19 @@ RuntimeVal *builtin_setdefault(Environment *env, RuntimeVal **args, size_t arg_c
   return val;
 }
 
-RuntimeVal *builtin_len(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_len(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  switch (args[0]->type) {
-  case LIST_T:   return (RuntimeVal *)MK_NUMBER((double)((ListVal *)args[0])->size);
-  case DICT_T:   return (RuntimeVal *)MK_NUMBER((double)((DictVal *)args[0])->size);
-  case STRUCT_T: return (RuntimeVal *)MK_NUMBER((double)((StructVal *)args[0])->type_def->field_count);
-  case STRING_T: return (RuntimeVal *)MK_NUMBER((double)strlen(((StringVal *)args[0])->value));
+  switch (zox_type(args[0])) {
+  case LIST_T:   return MK_NUMBER((double)zox_as_list(args[0])->size);
+  case DICT_T:   return MK_NUMBER((double)zox_as_dict(args[0])->size);
+  case STRUCT_T: return MK_NUMBER((double)zox_as_struct(args[0])->type_def->field_count);
+  case STRING_T: return MK_NUMBER((double)strlen(zox_as_string(args[0])->value));
   default:       error("len() is only supported for lists, dictionaries, and strings.");
   }
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
-void _builtin_print_value(Environment *env, RuntimeVal **args, size_t arg_count, int newline) {
+void _builtin_print_value(Environment *env, ZoxVal *args, size_t arg_count, int newline) {
   (void)env;
   for (size_t i = 0; i < arg_count; i++) {
     char *str = runtime_value_to_string(args[i]);
@@ -177,123 +176,123 @@ void _builtin_print_value(Environment *env, RuntimeVal **args, size_t arg_count,
   if (newline) printf("\n");
 }
 
-RuntimeVal *builtin_println_value(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_println_value(Environment *env, ZoxVal *args, size_t arg_count) {
   _builtin_print_value(env, args, arg_count, 1);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
-RuntimeVal *builtin_typeof(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_typeof(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type == STRUCT_T) {
-    StructVal *sv = (StructVal *)args[0];
+  if (zox_is_struct(args[0])) {
+    StructVal *sv = zox_as_struct(args[0]);
     char buf[256];
     snprintf(buf, sizeof(buf), "type<%s>", sv->type_def->name);
-    return (RuntimeVal *)MK_STRING(buf);
+    return ZOX_OBJ(MK_STRING(buf));
   }
-  return (RuntimeVal *)MK_STRING(type_to_string(args[0]->type));
+  return ZOX_OBJ(MK_STRING(type_to_string(zox_type(args[0]))));
 }
 
-static RuntimeVal *copy_list(ListVal *old) {
+static ZoxVal copy_list(ListVal *old) {
   ListVal *new = MK_LIST(old->size);
   for (size_t i = 0; i < old->size; i++) {
     new->items[i] = old->items[i];
     retain(new->items[i]);
   }
   new->size = old->size;
-  return (RuntimeVal *)new;
+  return ZOX_OBJ(new);
 }
 
-static RuntimeVal *copy_dict(DictVal *old) {
+static ZoxVal copy_dict(DictVal *old) {
   DictVal *new = MK_DICT(old->capacity);
   for (size_t i = 0; i < old->capacity; i++) {
     if (old->entries[i].key) {
       dict_set_val(new, old->entries[i].key, old->entries[i].value);
     }
   }
-  return (RuntimeVal *)new;
+  return ZOX_OBJ(new);
 }
 
-static RuntimeVal *copy_struct(StructVal *old) {
+static ZoxVal copy_struct(StructVal *old) {
   size_t count = old->type_def->field_count;
-  RuntimeVal *inline_values[4];
-  RuntimeVal **values = count <= 4
+  ZoxVal inline_values[4];
+  ZoxVal *values = count <= 4
       ? inline_values
       : zox_alloc_buf(
-          ZOX_BUF_STRUCT_VALUES, sizeof(RuntimeVal *) * count,
+          ZOX_BUF_STRUCT_VALUES, sizeof(ZoxVal) * count,
           "struct copy values");
   for (size_t i = 0; i < old->type_def->field_count; i++) {
     values[i] = old->values[i];
     retain(values[i]);
   }
-  RuntimeVal *copy = (RuntimeVal *)MK_STRUCT_COPY_VALUES(old->type_def, values);
+  ZoxVal copy = ZOX_OBJ(MK_STRUCT_COPY_VALUES(old->type_def, values));
   if (count > 4) {
     zox_free_buf(ZOX_BUF_STRUCT_VALUES, values);
   }
   return copy;
 }
 
-RuntimeVal *builtin_copy(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_copy(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  RuntimeVal *val = args[0];
-  switch (val->type) {
-    case LIST_T:   return copy_list((ListVal *)val);
-    case DICT_T:   return copy_dict((DictVal *)val);
-    case STRUCT_T: return copy_struct((StructVal *)val);
+  ZoxVal val = args[0];
+  switch (zox_type(val)) {
+    case LIST_T:   return copy_list(zox_as_list(val));
+    case DICT_T:   return copy_dict(zox_as_dict(val));
+    case STRUCT_T: return copy_struct(zox_as_struct(val));
     default:       retain(val); return val;
   }
 }
 
-RuntimeVal *builtin_random(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_random(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)args; (void)arg_count;
-  return (RuntimeVal *)MK_NUMBER((double)rand() / (double)RAND_MAX);
+  return MK_NUMBER((double)rand() / (double)RAND_MAX);
 }
 
-RuntimeVal *builtin_random_int(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_random_int(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != NUMBER_T || args[1]->type != NUMBER_T)
+  if (!zox_is_num(args[0]) || !zox_is_num(args[1]))
     error("random_int(min, max) expects two numbers");
-  int min = (int)((NumberVal *)args[0])->value;
-  int max = (int)((NumberVal *)args[1])->value;
+  int min = (int)zox_as_num(args[0]);
+  int max = (int)zox_as_num(args[1]);
   if (min > max) error("min cannot be greater than max in random_int");
-  return (RuntimeVal *)MK_NUMBER((double)(min + rand() % (max - min + 1)));
+  return MK_NUMBER((double)(min + rand() % (max - min + 1)));
 }
 
-RuntimeVal *builtin_print_value(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_print_value(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)arg_count;
   _builtin_print_value(env, args, 1, 0);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
-RuntimeVal *builtin_ok(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_ok(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
   return result_dict_with_key("ok", args[0]);
 }
 
-RuntimeVal *builtin_err(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_err(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
   return result_dict_with_key("err", args[0]);
 }
 
-RuntimeVal *builtin_is_ok(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_is_ok(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T) return (RuntimeVal *)MK_BOOL(0);
-  return (RuntimeVal *)MK_BOOL(dict_find_entry((DictVal *)args[0], "ok") != NULL);
+  if (!zox_is_dict(args[0])) return MK_BOOL(0);
+  return MK_BOOL(dict_find_entry(zox_as_dict(args[0]), "ok") != NULL);
 }
 
-RuntimeVal *builtin_is_err(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_is_err(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  if (args[0]->type != DICT_T) return (RuntimeVal *)MK_BOOL(0);
-  return (RuntimeVal *)MK_BOOL(dict_find_entry((DictVal *)args[0], "err") != NULL);
+  if (!zox_is_dict(args[0])) return MK_BOOL(0);
+  return MK_BOOL(dict_find_entry(zox_as_dict(args[0]), "err") != NULL);
 }
 
-RuntimeVal *builtin_get_ok(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_get_ok(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  return result_lookup_or_default(args[0], "ok", (RuntimeVal *)MK_NIL());
+  return result_lookup_or_default(args[0], "ok", MK_NIL());
 }
 
-RuntimeVal *builtin_get_err(Environment *env, RuntimeVal **args, size_t arg_count) {
+ZoxVal builtin_get_err(Environment *env, ZoxVal *args, size_t arg_count) {
   (void)env; (void)arg_count;
-  return result_lookup_or_default(args[0], "err", (RuntimeVal *)MK_NIL());
+  return result_lookup_or_default(args[0], "err", MK_NIL());
 }
 
 static char *no_params[]     = {NULL};
@@ -302,37 +301,37 @@ static char *double_param[]  = {"param1", "param2"};
 static char *triple_param[]  = {"param1", "param2", "param3"};
 
 static void register_collection_builtins(Environment *env) {
-  declare_owned(env, "keys", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_keys));
-  declare_owned(env, "values", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_values));
-  declare_owned(env, "has_key", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_has_key));
-  declare_owned(env, "get", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_get));
+  declare_owned(env, "keys", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_keys)));
+  declare_owned(env, "values", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_values)));
+  declare_owned(env, "has_key", ZOX_OBJ(MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_has_key)));
+  declare_owned(env, "get", ZOX_OBJ(MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_get)));
   FunctionVal *setdefault_fn = MK_FUNCTION(triple_param, 3, NULL, 0, NULL, builtin_setdefault);
   setdefault_fn->mutates_arg0 = 1; /* writes the default into the caller's dict */
-  declare_owned(env, "setdefault", (RuntimeVal *)setdefault_fn);
-  declare_owned(env, "len", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_len));
-  declare_owned(env, "sum", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_sum));
-  declare_owned(env, "find", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_find));
+  declare_owned(env, "setdefault", ZOX_OBJ(setdefault_fn));
+  declare_owned(env, "len", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_len)));
+  declare_owned(env, "sum", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_sum)));
+  declare_owned(env, "find", ZOX_OBJ(MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_find)));
 }
 
 static void register_io_builtins(Environment *env) {
-  declare_owned(env, "print", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_print_value));
-  declare_owned(env, "println", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_println_value));
+  declare_owned(env, "print", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_print_value)));
+  declare_owned(env, "println", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_println_value)));
 }
 
 static void register_utility_builtins(Environment *env) {
-  declare_owned(env, "random_int", (RuntimeVal *)MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_random_int));
-  declare_owned(env, "random", (RuntimeVal *)MK_FUNCTION(no_params, 0, NULL, 0, NULL, builtin_random));
-  declare_owned(env, "typeof", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_typeof));
-  declare_owned(env, "copy", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_copy));
+  declare_owned(env, "random_int", ZOX_OBJ(MK_FUNCTION(double_param, 2, NULL, 0, NULL, builtin_random_int)));
+  declare_owned(env, "random", ZOX_OBJ(MK_FUNCTION(no_params, 0, NULL, 0, NULL, builtin_random)));
+  declare_owned(env, "typeof", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_typeof)));
+  declare_owned(env, "copy", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_copy)));
 }
 
 static void register_result_builtins(Environment *env) {
-  declare_owned(env, "ok", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_ok));
-  declare_owned(env, "err", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_err));
-  declare_owned(env, "is_ok", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_is_ok));
-  declare_owned(env, "is_err", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_is_err));
-  declare_owned(env, "get_ok", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_get_ok));
-  declare_owned(env, "get_err", (RuntimeVal *)MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_get_err));
+  declare_owned(env, "ok", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_ok)));
+  declare_owned(env, "err", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_err)));
+  declare_owned(env, "is_ok", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_is_ok)));
+  declare_owned(env, "is_err", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_is_err)));
+  declare_owned(env, "get_ok", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_get_ok)));
+  declare_owned(env, "get_err", ZOX_OBJ(MK_FUNCTION(single_param, 1, NULL, 0, NULL, builtin_get_err)));
 }
 
 void register_builtins(Environment *env) {

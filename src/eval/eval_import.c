@@ -78,8 +78,8 @@ static char *resolve_module_path(const char *module_name) {
 
 static void declare_import_item(Environment *target_env, Environment *module_env,
                                 ImportItem *item, const char *module_name) {
-  RuntimeVal *val = lookup_var(module_env, item->name);
-  if (!val) {
+  ZoxVal val = lookup_var(module_env, item->name);
+  if (zox_is_empty(val)) {
     char error_msg[256];
     snprintf(error_msg, sizeof(error_msg),
              "Cannot find '%s' in module '%s'", item->name, module_name);
@@ -95,36 +95,36 @@ static void declare_import_items(Environment *target_env, Environment *module_en
   }
 }
 
-static RuntimeVal *eval_import_native(ImportStmt *import_stmt, Environment *env) {
+static ZoxVal eval_import_native(ImportStmt *import_stmt, Environment *env) {
   for (int i = 0; native_modules[i].name != NULL; i++) {
     if (strcmp(native_modules[i].name, import_stmt->module_name) == 0) {
-      Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+      Environment *module_env = create_environment(builtins_env, "module");
       module_env->is_toplevel = 1;
       native_modules[i].init_func(module_env);
-      
+
       if (import_stmt->import_count == 0) {
         ModuleVal *module = MK_MODULE(module_env);
         free_environment(module_env);
-        return (RuntimeVal *)module;
+        return ZOX_OBJ(module);
       } else {
         declare_import_items(env, module_env, import_stmt, import_stmt->module_name);
         free_environment(module_env);
-        return (RuntimeVal *)MK_NIL();
+        return MK_NIL();
       }
     }
   }
-  return NULL;
+  return ZOX_EMPTY;
 }
 
-static RuntimeVal *eval_import_dynamic(const char *so_path,
-                                       ImportStmt *import_stmt,
-                                       Environment *env) {
+static ZoxVal eval_import_dynamic(const char *so_path,
+                                  ImportStmt *import_stmt,
+                                  Environment *env) {
 #ifdef _WIN32
   char error_msg[512];
   snprintf(error_msg, sizeof(error_msg),
            "Dynamic module loading is not supported on Windows yet: '%s'", so_path);
   error(error_msg);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 #else
   void *handle = dlopen(so_path, RTLD_LAZY);
   if (!handle) {
@@ -146,15 +146,15 @@ static RuntimeVal *eval_import_dynamic(const char *so_path,
     error(error_msg);
   }
 
-  Environment *module_env = create_environment(builtins_env, (char *)so_path);
+  Environment *module_env = create_environment(builtins_env, "dynamic_module");
 
   module_env->is_toplevel = 1;
   init_fn(module_env);
 
-  RuntimeVal *result = (RuntimeVal *)MK_NIL();
+  ZoxVal result = MK_NIL();
 
   if (import_stmt->import_count == 0) {
-    result = (RuntimeVal *)MK_MODULE(module_env);
+    result = ZOX_OBJ(MK_MODULE(module_env));
   } else {
     declare_import_items(env, module_env, import_stmt, so_path);
   }
@@ -184,11 +184,11 @@ static int is_zox_file(const char *path) {
 
 /* Hands a module that has just run to the importer: as a value for
    `~> name;`, or as the listed items for `~> name { a, b };`. */
-static RuntimeVal *finish_module_import(Environment *module_env, ImportStmt *import_stmt,
-                                        Environment *env) {
-  RuntimeVal *result = (RuntimeVal *)MK_NIL();
+static ZoxVal finish_module_import(Environment *module_env, ImportStmt *import_stmt,
+                                   Environment *env) {
+  ZoxVal result = MK_NIL();
   if (import_stmt->import_count == 0) {
-    result = (RuntimeVal *)MK_MODULE(module_env);
+    result = ZOX_OBJ(MK_MODULE(module_env));
   } else {
     declare_import_items(env, module_env, import_stmt, import_stmt->module_name);
   }
@@ -199,20 +199,20 @@ static RuntimeVal *finish_module_import(Environment *module_env, ImportStmt *imp
 /* Import of a .zo module that zoxc compiled into the program: body runs the
    module's statements in its Environment. Built-in modules still win, exactly
    as in eval_import_stmt. */
-RuntimeVal *eval_import_compiled(ImportStmt *import_stmt, Environment *env,
-                                 void (*body)(Environment *module_env)) {
-  RuntimeVal *res = eval_import_native(import_stmt, env);
-  if (res) return res;
+ZoxVal eval_import_compiled(ImportStmt *import_stmt, Environment *env,
+                            void (*body)(Environment *module_env)) {
+  ZoxVal res = eval_import_native(import_stmt, env);
+  if (!zox_is_empty(res)) return res;
 
-  Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+  Environment *module_env = create_environment(builtins_env, "module");
   module_env->is_toplevel = 1;
   body(module_env);
   return finish_module_import(module_env, import_stmt, env);
 }
 
-RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
-  RuntimeVal *res = eval_import_native(import_stmt, env);
-  if (res) return res;
+ZoxVal eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
+  ZoxVal res = eval_import_native(import_stmt, env);
+  if (!zox_is_empty(res)) return res;
 
   char *full_path = resolve_module_path(import_stmt->module_name);
   if (full_path == NULL) {
@@ -255,18 +255,18 @@ RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
     if (parser) zox_free_buf(ZOX_BUF_MISC, parser);
     if (tokens) free_tokens(tokens, (int)token_count);
 
-    Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+    Environment *module_env = create_environment(builtins_env, "module");
 
     module_env->is_toplevel = 1;
     module_env->owned_program = program;
     run_program(program, module_env);
 
     error_cursor = caller;
-    RuntimeVal *result = finish_module_import(module_env, import_stmt, env);
+    ZoxVal result = finish_module_import(module_env, import_stmt, env);
     zox_free_buf(ZOX_BUF_IO, full_path);
     return result;
   }
 
   zox_free_buf(ZOX_BUF_IO, full_path);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }

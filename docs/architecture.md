@@ -3,7 +3,7 @@
 Zox is a tree-walking interpreter written in C.
 
 ```text
-source -> lexer -> parser -> AST -> evaluator -> RuntimeVal
+source -> lexer -> parser -> AST -> evaluator -> ZoxVal
                               |
                               v
                          Environment
@@ -122,7 +122,7 @@ Control flow uses global signal state:
 typedef enum { CF_NONE = 0, CF_BREAK, CF_CONTINUE, CF_RETURN } ControlFlowKind;
 
 ControlFlowKind cf_signal;
-RuntimeVal *cf_return_val;
+ZoxVal cf_return_val;
 ```
 
 Loops consume `CF_BREAK` and `CF_CONTINUE`. Function calls consume `CF_RETURN`.
@@ -130,37 +130,43 @@ Nested callers propagate unhandled signals.
 
 ## Runtime Values
 
-`RuntimeVal` is the common header:
+Values are passed by value as `ZoxVal`:
+
+- On 64-bit platforms (`ZOX_NAN_BOXING=1`), `ZoxVal` is an 8-byte IEEE-754
+  NaN-boxed `uint64_t`.
+- On other platforms (`ZOX_NAN_BOXING=0`), `ZoxVal` falls back to a portable
+  16-byte tagged struct.
+
+`nil`, booleans, and IEEE-754 numbers are stored directly as unboxed immediates
+with no heap allocation and no reference-counting traffic.
+
+Heap-allocated objects share `ZoxObj` as their common header:
 
 ```c
 typedef struct {
   ValueType type;
   int ref_count;
-} RuntimeVal;
+} ZoxObj;
 ```
 
-Concrete values:
+Concrete heap object types:
 
-- `NilVal`
-- `BooleanVal`
-- `NumberVal`
 - `StringVal`
 - `ListVal`
 - `DictVal`
+- `TypeVal`
+- `StructVal`
 - `FunctionVal`
+- `ModuleVal`
+- `ProcessVal`
+- `FileHandle`
 
-Static singletons:
-
-- `nil`
-- `true`
-- `false`
-- integers `0..255`
-
-Singletons use `ref_count = -1`; `retain()` and `release()` skip them.
+Static objects (such as compiled string literals) use `ref_count = -1`
+(`STATIC_REF`); `retain()` and `release()` skip them.
 
 Runtime allocation (`src/zox_alloc.c`):
 
-- pooled fixed-size structs: `NumberVal`, `StringVal`, `ListVal`, `DictVal`, `Entry`, `FunctionVal`, `Environment`
+- pooled fixed-size structs: `StringVal`, `ListVal`, `DictVal`, `TypeVal`, `StructVal`, `FunctionVal`, `Environment`
 - not pooled: string contents, list item arrays, dict bucket arrays, AST arrays, token arrays
 - per-type free lists with a cap of 128 objects; excess freed immediately
 - `--alloc-stats` prints per-kind counters (alloc, reuse, heap, freed, pooled, depth) to stderr
@@ -175,7 +181,7 @@ struct Environment {
   HashEntry *entries;
   size_t capacity;
   size_t size;
-  char *scope_name;
+  const char *scope_name;
   int ref_count;
   void *owned_program;
   void **so_handles;
@@ -276,6 +282,19 @@ Native modules:
 - `file`
 - `string`
 - `os`
+- `process`
+
+The process module uses `posix_spawnp` and `waitpid`, with independent anonymous
+temporary files for stdout and stderr. Children can write while the parent runs
+without threads or an event loop. Internal capture descriptors use close-on-exec;
+the child gets duplicates as stdout/stderr and `/dev/null` as stdin. Output is
+read with `pread`, so reading does not move offsets shared with descendants.
+
+`ProcessVal` is a reference-counted opaque identity with a native destructor.
+The last reference kills and reaps an unfinished child and frees capture files
+and its cached result. A native registry provides fallback cleanup through
+`atexit` when runtime errors or `os.exit` bypass scope cleanup. Process handles
+are shared resources; result dictionaries retain ordinary copy-on-write behavior.
 
 Dynamic modules in `lib/`:
 

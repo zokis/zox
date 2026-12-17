@@ -2,60 +2,64 @@
 #include "zox_rt.h"
 
 #include "builtins.h"
+#include "native_modules.h"
 
 ExecutionContext global_context = {0};
 
 /* ---- Control flow -------------------------------------------------------- */
 
-void zrt_return(RuntimeVal *v) {
-  cf_set_return(v ? v : (RuntimeVal *)MK_NIL());
+void zrt_return(ZoxVal v) {
+  cf_set_return(zox_is_empty(v) ? MK_NIL() : v);
 }
 
-void zrt_result_return(RuntimeVal *v, const char *key) {
-  if (!v) v = (RuntimeVal *)MK_NIL();
+ZoxVal zrt_make_result(ZoxVal v, const char *key) {
+  if (zox_is_empty(v)) v = MK_NIL();
   DictVal *res = MK_DICT(1);
   dict_set_val(res, key, v);
-  cf_set_return((RuntimeVal *)res);
   release(v);
+  return ZOX_OBJ(res);
 }
 
-RuntimeVal *zrt_unwrap(RuntimeVal *v) {
-  if (v->type != DICT_T) error("Unwrap operator !? expects a result dictionary {ok: v} or {err: v}.");
-  DictVal *d = (DictVal *)v;
-  RuntimeVal *err_val = dict_get_val(d, "err");
-  if (err_val) {
+void zrt_result_return(ZoxVal v, const char *key) {
+  cf_set_return(zrt_make_result(v, key));
+}
+
+ZoxVal zrt_unwrap(ZoxVal v) {
+  if (!zox_is_dict(v)) error("Unwrap operator !? expects a result dictionary {ok: v} or {err: v}.");
+  DictVal *d = zox_as_dict(v);
+  ZoxVal err_val = dict_get_val(d, "err");
+  if (!zox_is_empty(err_val)) {
     /* Propagate early return: the value IS the result dict. */
     cf_set_return(v);
     release(err_val);
-    return (RuntimeVal *)MK_NIL();
+    return MK_NIL();
   }
-  RuntimeVal *ok_val = dict_get_val(d, "ok");
-  if (!ok_val) error("Unwrap operator !? expects a result dictionary with 'ok' or 'err' key.");
+  ZoxVal ok_val = dict_get_val(d, "ok");
+  if (zox_is_empty(ok_val)) error("Unwrap operator !? expects a result dictionary with 'ok' or 'err' key.");
   release(v);
   return ok_val;
 }
 
-int zrt_match(RuntimeVal *target, RuntimeVal *cond) {
-  return cond->type == BOOLEAN_T ? ((BooleanVal *)cond)->value
-                                 : compare_runtimeval(target, cond);
+int zrt_match(ZoxVal target, ZoxVal cond) {
+  return zox_is_bool(cond) ? zox_as_bool(cond) : compare_runtimeval(target, cond);
 }
 
 /* ---- Values and operators ------------------------------------------------ */
 
-RuntimeVal *zrt_unary_op(RuntimeVal *v, int vo, const char *op) {
-  if (v->type != NUMBER_T) error("Unary operator not applicable to non-number type");
-  double result = ((NumberVal *)v)->value;
+ZoxVal zrt_unary_op(ZoxVal v, int vo, const char *op) {
+  if (!zox_is_num(v)) error("Unary operator not applicable to non-number type");
+  double result = zox_as_num(v);
   if (strcmp(op, "-") == 0) result = -result;
   if (vo) release(v);
-  return (RuntimeVal *)MK_NUMBER(result);
+  return MK_NUMBER(result);
 }
 
-RuntimeVal *zrt_binop(RuntimeVal *lhs, RuntimeVal *rhs, int lo, int ro, const char *op) {
-  RuntimeVal *result;
+ZoxVal zrt_binop(ZoxVal lhs, ZoxVal rhs, int lo, int ro, const char *op) {
+  ZoxVal result;
   /* A temporary nobody else holds can absorb the right side instead of copying.
      A borrowed operand is shared with its variable, so it never qualifies. */
-  if (lo && lhs->ref_count == 1 && lhs->type == rhs->type && !strcmp(op, "+") &&
-      (lhs->type == LIST_T || lhs->type == DICT_T)) {
+  if (lo && zox_is_unique_obj(lhs) && zox_type(lhs) == zox_type(rhs) && !strcmp(op, "+") &&
+      (zox_is_list(lhs) || zox_is_dict(lhs))) {
     result = eval_concat_into_owned(lhs, rhs);
   } else {
     result = eval_binary_expr_evaluated(lhs, rhs, op);
@@ -65,19 +69,19 @@ RuntimeVal *zrt_binop(RuntimeVal *lhs, RuntimeVal *rhs, int lo, int ro, const ch
   return result;
 }
 
-RuntimeVal *zrt_append_place(RuntimeVal **slot, RuntimeVal *rhs, const char *op) {
-  if ((*slot)->type == LIST_T) slot_make_unique(slot);
-  RuntimeVal *lhs = *slot;
+ZoxVal zrt_append_place(ZoxVal *slot, ZoxVal rhs, const char *op) {
+  if (zox_is_list(*slot)) slot_make_unique(slot);
+  ZoxVal lhs = *slot;
   retain(lhs);
-  RuntimeVal *result = eval_binary_expr_evaluated(lhs, rhs, op);
+  ZoxVal result = eval_binary_expr_evaluated(lhs, rhs, op);
   release(lhs);
   release(rhs);
   return result;
 }
 
-RuntimeVal *zrt_append_value(RuntimeVal *lhs, RuntimeVal *rhs, const char *op) {
-  if (lhs->type == LIST_T) slot_make_unique(&lhs);
-  RuntimeVal *result = eval_binary_expr_evaluated(lhs, rhs, op);
+ZoxVal zrt_append_value(ZoxVal lhs, ZoxVal rhs, const char *op) {
+  if (zox_is_list(lhs)) slot_make_unique(&lhs);
+  ZoxVal result = eval_binary_expr_evaluated(lhs, rhs, op);
   release(lhs);
   release(rhs);
   return result;
@@ -85,43 +89,45 @@ RuntimeVal *zrt_append_value(RuntimeVal *lhs, RuntimeVal *rhs, const char *op) {
 
 /* ---- Collections --------------------------------------------------------- */
 
-void zrt_dict_literal_set(DictVal *dict, RuntimeVal *key, RuntimeVal *value) {
-  char *key_str = dict_key_to_string(key);
+void zrt_dict_literal_set(DictVal *dict, ZoxVal key, ZoxVal value) {
+  char *owned_key = NULL;
+  const char *key_str = dict_key_borrow(key, &owned_key);
   if (key_str == NULL) error("Dict key must be convertible to a string.\n");
   dict_set_val(dict, key_str, value);
-  zox_free_buf(ZOX_BUF_DICT_KEY, key_str);
+  if (owned_key) zox_free_buf(ZOX_BUF_DICT_KEY, owned_key);
 }
 
-int zrt_index_idx(RuntimeVal *coll, RuntimeVal *start, int is_slice) {
-  if (coll->type != LIST_T && coll->type != STRING_T && coll->type != STRUCT_T) {
+int zrt_index_idx(ZoxVal coll, ZoxVal start, int is_slice) {
+  ValueType ct = zox_type(coll);
+  if (ct != LIST_T && ct != STRING_T && ct != STRUCT_T) {
     error("Attempted to index a non-collection value.\n");
   }
-  if (start->type != NUMBER_T) error("Start index must be a number.\n");
-  if (is_slice && coll->type == STRUCT_T) error("Slicing not supported for structs.");
-  return (int)((NumberVal *)start)->value;
+  if (!zox_is_num(start)) error("Start index must be a number.\n");
+  if (is_slice && ct == STRUCT_T) error("Slicing not supported for structs.");
+  return (int)zox_as_num(start);
 }
 
-int zrt_num_int(RuntimeVal *v) {
-  return (int)((NumberVal *)v)->value;
+int zrt_num_int(ZoxVal v) {
+  return (int)zox_as_num(v);
 }
 
-RuntimeVal *zrt_index_get(RuntimeVal *coll, int start) {
-  switch (coll->type) {
+ZoxVal zrt_index_get(ZoxVal coll, int start) {
+  switch (zox_type(coll)) {
     case STRING_T: {
-      StringVal *str = (StringVal *)coll;
+      StringVal *str = zox_as_string(coll);
       if (start < 0) start = strlen(str->value) + start;
       if (start < 0 || start >= (int)strlen(str->value)) error("String index out of bounds.\n");
       char single_char[2] = {str->value[start], '\0'};
-      return (RuntimeVal *)MK_STRING(single_char);
+      return ZOX_OBJ(MK_STRING(single_char));
     }
     case STRUCT_T: {
-      StructVal *sv = (StructVal *)coll;
+      StructVal *sv = zox_as_struct(coll);
       if (start < 0 || (size_t)start >= sv->type_def->field_count) error("Struct index out of bounds.");
       retain(sv->values[start]);
       return sv->values[start];
     }
     default: {
-      ListVal *list = (ListVal *)coll;
+      ListVal *list = zox_as_list(coll);
       if (start < 0) start = list->size + start;
       if (start < 0 || start >= (int)list->size) error("List index out of bounds.\n");
       retain(list->items[start]);
@@ -130,38 +136,35 @@ RuntimeVal *zrt_index_get(RuntimeVal *coll, int start) {
   }
 }
 
-RuntimeVal *zrt_slice(RuntimeVal *coll, int start, int has_end, int end) {
-  if (coll->type == STRING_T) {
-    StringVal *str = (StringVal *)coll;
+ZoxVal zrt_slice(ZoxVal coll, int start, int has_end, int end) {
+  if (zox_is_string(coll)) {
+    StringVal *str = zox_as_string(coll);
     if (!has_end) end = strlen(str->value);
     return get_string_slice(str, start, end);
   }
-  ListVal *list = (ListVal *)coll;
+  ListVal *list = zox_as_list(coll);
   if (!has_end) end = list->size;
   return get_list_slice(list, start, end);
 }
 
-void zrt_check_dict(RuntimeVal *v) {
-  if (v->type != DICT_T) error("Attempted to key a non-dict value.\n");
-}
-
-RuntimeVal *zrt_dict_get(RuntimeVal *dict, RuntimeVal *key) {
-  char *key_str = dict_key_to_string(key);
+ZoxVal zrt_dict_get(ZoxVal dict, ZoxVal key) {
+  char *owned_key = NULL;
+  const char *key_str = dict_key_borrow(key, &owned_key);
   if (key_str == NULL) error("Dict key must be convertible to a string.\n");
-  RuntimeVal *result = dict_get_val((DictVal *)dict, key_str);
-  zox_free_buf(ZOX_BUF_DICT_KEY, key_str);
-  if (result == NULL) return (RuntimeVal *)MK_NIL();
+  ZoxVal result = dict_get_val(zox_as_dict(dict), key_str);
+  if (owned_key) zox_free_buf(ZOX_BUF_DICT_KEY, owned_key);
+  if (zox_is_empty(result)) return MK_NIL();
   return result;
 }
 
-RuntimeVal *zrt_member_get(RuntimeVal *obj, const char *member) {
-  if (obj->type != STRUCT_T) {
+ZoxVal zrt_member_get(ZoxVal obj, const char *member) {
+  if (!zox_is_struct(obj)) {
     fprintf(stderr, "DEBUG: Member access '%s' on non-struct type: %s\n",
-            member, type_to_string(obj->type));
+            member, type_to_string(zox_type(obj)));
     error("Accessing member of non-struct value.");
   }
 
-  StructVal *sv = (StructVal *)obj;
+  StructVal *sv = zox_as_struct(obj);
   for (size_t i = 0; i < sv->type_def->field_count; i++) {
     if (strcmp(sv->type_def->fields[i], member) == 0) {
       retain(sv->values[i]);
@@ -173,64 +176,72 @@ RuntimeVal *zrt_member_get(RuntimeVal *obj, const char *member) {
   snprintf(error_msg, sizeof(error_msg), "Struct 'type<%s>' has no field '%s'.",
            sv->type_def->name, member);
   error(error_msg);
-  return (RuntimeVal *)MK_NIL();
+  return MK_NIL();
 }
 
 /* ---- Writes -------------------------------------------------------------- */
 
-int zrt_index_num(RuntimeVal *v) {
-  if (v->type != NUMBER_T) error("Index must be a number.\n");
-  return (int)((NumberVal *)v)->value;
+int zrt_index_num(ZoxVal v) {
+  if (!zox_is_num(v)) error("Index must be a number.\n");
+  return (int)zox_as_num(v);
 }
 
-char *zrt_key_string(RuntimeVal *v) {
+char *zrt_key_string(ZoxVal v) {
   char *key = dict_key_to_string(v);
   if (key == NULL) error("Dict key must be convertible to a string.\n");
   return key;
 }
 
-RuntimeVal **zrt_dict_slot(RuntimeVal *dict, char *key) {
-  if (dict->type != DICT_T) error("Attempted to key a non-dict value.\n");
-  Entry *entry = dict_find_entry((DictVal *)dict, key);
+ZoxVal *zrt_dict_slot(ZoxVal dict, char *key) {
+  if (!zox_is_dict(dict)) error("Attempted to key a non-dict value.\n");
+  Entry *entry = dict_find_entry(zox_as_dict(dict), key);
   zox_free_buf(ZOX_BUF_DICT_KEY, key);
   if (entry == NULL) error("Dict key not found in assignment target.\n");
   return &entry->value;
 }
 
-void zrt_dict_store(RuntimeVal *target, char *key, RuntimeVal *value,
+ZoxVal *zrt_dict_slot_cstr(ZoxVal dict, const char *key) {
+  if (!zox_is_dict(dict)) error("Attempted to key a non-dict value.\n");
+  Entry *entry = dict_find_entry(zox_as_dict(dict), key);
+  if (entry == NULL) error("Dict key not found in assignment target.\n");
+  return &entry->value;
+}
+
+void zrt_dict_store(ZoxVal target, char *key, ZoxVal value,
                     const char *error_message) {
-  if (target->type != DICT_T) error(error_message);
-  dict_set_val((DictVal *)target, key, value);
+  if (!zox_is_dict(target)) error(error_message);
+  dict_set_val(zox_as_dict(target), key, value);
   zox_free_buf(ZOX_BUF_DICT_KEY, key);
 }
 
-void zrt_check_index_target(RuntimeVal *target) {
-  if (target->type != LIST_T && target->type != STRUCT_T)
+void zrt_check_index_target(ZoxVal target) {
+  if (!zox_is_list(target) && !zox_is_struct(target))
     error("Attempted to index-assign a non-collection value.\n");
 }
 
 /* ---- Functions ----------------------------------------------------------- */
 
-RuntimeVal *zrt_func_def(Environment *env, const char *name, char **params,
-                         size_t param_count, ZoxCompiledFn compiled) {
+ZoxVal zrt_func_def(Environment *env, const char *name, char **params,
+                    size_t param_count, ZoxCompiledFn compiled) {
   FunctionVal *func_val = MK_FUNCTION(params, param_count, NULL, 0, env, NULL);
   func_val->compiled = compiled;
   /* Lets a local function call itself; a capture never owns its function. */
-  capture_set_self(func_val->env, name, (RuntimeVal *)func_val);
-  declare_var(env, name, (RuntimeVal *)func_val);
-  return (RuntimeVal *)func_val;
+  capture_set_self(func_val->env, name, (ZoxObj *)func_val);
+  ZoxVal fv = ZOX_OBJ(func_val);
+  declare_var(env, name, fv);
+  return fv;
 }
 
-int zrt_call_prepare(RuntimeVal *callee, size_t arg_count) {
-  if (callee->type == TYPE_T) {
-    if (arg_count != ((TypeVal *)callee)->field_count) {
+int zrt_call_prepare_slow(ZoxVal callee, size_t arg_count) {
+  if (zox_is_type_def(callee)) {
+    if (arg_count != zox_as_type(callee)->field_count) {
       error("Struct constructor argument count mismatch.");
     }
     return 0;
   }
 
-  if (callee->type != FUNCTION_T) error("Attempted to call a non-function value.\n");
-  FunctionVal *func = (FunctionVal *)callee;
+  if (!zox_is_func(callee)) error("Attempted to call a non-function value.\n");
+  FunctionVal *func = zox_as_func(callee);
 
   if (arg_count != func->param_count) {
     char error_message[100];
@@ -242,13 +253,13 @@ int zrt_call_prepare(RuntimeVal *callee, size_t arg_count) {
   return func->builtin_func != NULL && func->mutates_arg0;
 }
 
-RuntimeVal *zrt_call(RuntimeVal *callee, Environment *env, RuntimeVal **args,
+ZoxVal zrt_call_slow(ZoxVal callee, Environment *env, ZoxVal *args,
                      size_t arg_count, int arg0_is_place) {
-  RuntimeVal *result;
-  if (callee->type == TYPE_T) {
-    result = (RuntimeVal *)MK_STRUCT_COPY_VALUES((TypeVal *)callee, args);
+  ZoxVal result;
+  if (zox_is_type_def(callee)) {
+    result = ZOX_OBJ(MK_STRUCT_COPY_VALUES(zox_as_type(callee), args));
   } else {
-    FunctionVal *func = (FunctionVal *)callee;
+    FunctionVal *func = zox_as_func(callee);
     if (func->builtin_func != NULL && func->mutates_arg0 && arg_count > 0 && !arg0_is_place) {
       slot_make_unique(&args[0]);
     }
@@ -262,11 +273,11 @@ RuntimeVal *zrt_call(RuntimeVal *callee, Environment *env, RuntimeVal **args,
 
 /* Used by the run-time import of a .zo module that was not compiled in. */
 void run_program(Program *program, Environment *env) {
-  RuntimeVal *result = eval_program(program, env);
+  ZoxVal result = eval_program(program, env);
   release(result);
 }
 
-static void declare_const(Environment *env, const char *name, RuntimeVal *val) {
+static void declare_const(Environment *env, const char *name, ZoxVal val) {
   declare_var(env, name, val);
   release(val);
 }
@@ -280,14 +291,15 @@ int main(int argc, char **argv) {
   env->is_toplevel = 1;
   builtins_env = env;
   register_builtins(env);
-  declare_const(env, "nil",   (RuntimeVal *)MK_NIL());
-  declare_const(env, "true",  (RuntimeVal *)MK_BOOL(1));
-  declare_const(env, "false", (RuntimeVal *)MK_BOOL(0));
-  declare_const(env, "PI",    (RuntimeVal *)MK_NUMBER(3.14159265359));
+  declare_const(env, "nil",   MK_NIL());
+  declare_const(env, "true",  MK_BOOL(1));
+  declare_const(env, "false", MK_BOOL(0));
+  declare_const(env, "PI",    MK_NUMBER(3.14159265359));
 
   zox_main(env);
 
   break_env_cycles(env);
+  process_cleanup_all();
   zox_alloc_cleanup();
   return 0;
 }

@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory(prefix="zox-diagnostics-") as directory:
         ("redeclare", "$ f() {\n    let x = 1;\n    let x = 2;\n}\nf();\n", 3, 5),
         ("builtin", "println(len(42));\n", 1, 9),
         ("caller", "$ f() { _>> 2 }\nprintln(f() / 0);\n", 2, 13),
+        ("forward_before_def", '$ early() {\n    _>> later(println("side"))\n}\nearly();\n$ later(x) { _>> x }\n', 2, 9),
     ]
     for name, source, line, column in cases:
         path = directory / f"{name}.zo"
@@ -52,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix="zox-diagnostics-") as directory:
             assert result.returncode == 1, (name, result)
             assert location(result.stderr) == (path, line, column), (name, result.stderr)
         assert compiled.stderr == interpreted[0].stderr == interpreted[1].stderr, name
+        assert compiled.stdout == interpreted[0].stdout == interpreted[1].stdout, name
         print(f"PASS diagnostics/{name} (parsed, cached, compiled)")
 
     alias = os.path.relpath(path, ROOT)
@@ -120,4 +122,4 @@ with tempfile.TemporaryDirectory(prefix="zox-diagnostics-") as directory:
     assert result.returncode == 0 and result.stdout == "one\ntwo words\n", result
     print("PASS control/native arguments")
 
-print("Compiler diagnostics: 18 checks passed")
+print("Compiler diagnostics: 19 checks passed")

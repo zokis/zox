@@ -8,6 +8,13 @@ Zox has two test suites:
 2. **Unit Tests** (`tests/unit/`) - modern assertion-based tests using `~> test` framework
 3. **Compiler Equivalence Tests** (`scripts/test_compiler.sh`, `make compiler-test`) - compile every file in `examples/` and `tests/unit/` with `zoxc` and check that the binary gives the same stdout and exit status as `zox`. Pass file paths to run only those.
 
+`make process-test` checks the POSIX process module on both runtimes. It includes
+unit assertions for capture, exit status, literal arguments, polling, termination
+and output beyond pipe capacity. `scripts/test_process.py` also checks worker
+rendezvous (both must run concurrently), parsed/cached/compiled diagnostics,
+descriptor inheritance, and killing/reaping children at scope and program exit.
+These integration checks also run under `make compiler-test` and its LTO variant.
+
 New tests should use the unit test framework. Legacy tests are maintained for backward compatibility and regression testing.
 
 ## Unit Testing Framework

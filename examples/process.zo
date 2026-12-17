@@ -1,0 +1,12 @@
+~> process {spawn, wait};
+
+-# Start both jobs before collecting their results.
+let first = spawn({"printf", "%s\n", "first job"});
+let second = spawn({"printf", "%s\n", "second job"});
+
+let a = wait(first);
+let b = wait(second);
+print(a{"stdout"});
+print(b{"stdout"});
+println(a{"exit_code"});
+println(b{"exit_code"})

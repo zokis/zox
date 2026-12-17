@@ -7,9 +7,6 @@ It exists as an educational interpreter: lexer, parser, AST, evaluator,
 scopes, native modules, dynamic modules, and manual memory management are kept
 visible and hackable.
 
-`v1.0.0` was the arena-based interpreter baseline; `v2.0.0` adopts value
-semantics, a NaN-boxed `ZoxVal` runtime, the `zoxc` ahead-of-time compiler, and
-the POSIX `process` module.
 
 ## Build
 

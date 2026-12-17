@@ -44,6 +44,7 @@ set(ZOX_SOURCES
 set(ZOXC_SOURCES
     zoxc.c
     codegen/core.c
+    codegen/analysis.c
     codegen/stmt.c
     codegen/expr.c
     ${AST_SOURCES}
@@ -57,8 +58,21 @@ set(ZOXC_SOURCES
     debug.c
 )
 
+# Runtime linked into every binary zoxc produces: the interpreter without its
+# main(), plus the helpers the generated C calls. zoxc looks for libzoxrt.a
+# next to its own binary, so both are built into the source directory.
+set(ZOX_RUNTIME_SOURCES ${ZOX_SOURCES})
+list(REMOVE_ITEM ZOX_RUNTIME_SOURCES main.c)
+list(APPEND ZOX_RUNTIME_SOURCES zox_rt.c zox_alloc.c)
+list(REMOVE_DUPLICATES ZOX_RUNTIME_SOURCES)
+
 add_executable(zox ${ZOX_SOURCES})
 add_executable(zoxc ${ZOXC_SOURCES})
+add_library(zoxrt STATIC ${ZOX_RUNTIME_SOURCES})
+target_include_directories(zoxrt PRIVATE ${CMAKE_SOURCE_DIR})
+set_target_properties(zoxrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_target_properties(zoxc PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_dependencies(zoxc zoxrt)
 
 # Root include dir for project headers.
 target_include_directories(zox PRIVATE ${CMAKE_SOURCE_DIR})

@@ -6,7 +6,7 @@ Zox has two test suites:
 
 1. **Legacy Regression Tests** (`tests/`) - print-based tests with expected output files
 2. **Unit Tests** (`tests/unit/`) - modern assertion-based tests using `~> test` framework
-3. **Compiler Equivalence Tests** (`scripts/test_compiler.sh`) - compare `zox` output with compiled `zoxc` binaries on the currently supported subset
+3. **Compiler Equivalence Tests** (`scripts/test_compiler.sh`, `make compiler-test`) - compile every file in `examples/` and `tests/unit/` with `zoxc` and check that the binary gives the same stdout and exit status as `zox`. Pass file paths to run only those.
 
 New tests should use the unit test framework. Legacy tests are maintained for backward compatibility and regression testing.
 
@@ -112,34 +112,30 @@ The test runner compares actual output against `.expected` files.
 
 ## Compiler Equivalence Tests
 
-The AOT compiler currently supports only a subset of the language. Its test flow is separate from the main unit suite and checks output equivalence against the interpreter.
+`zoxc` compiles Zox to C and then to a native binary. The compiled program must
+behave exactly like the interpreter, so its tests compare the two.
 
-Run compiler tests:
+Run all compiler tests:
 ```bash
 make compiler-test
 ```
 
-Current compiler test set:
-- `examples/compile_test.zo`
-- `examples/variables_test.zo`
-- `examples/if_test.zo`
-- `examples/loops_test.zo`
-- `examples/functions_test.zo`
-- `examples/collections_test.zo`
-- `examples/loop_control_test.zo`
-- `examples/string_index_test.zo`
-- `examples/match_test.zo`
-- `examples/result_unwrap_test.zo`
-- `examples/structs_test.zo`
-- `examples/compiler_benchmark.zo`
+Run only some files:
+```bash
+bash scripts/test_compiler.sh examples/match_test.zo tests/unit/lists.zo
+```
 
-For each case the runner:
+The default set is every file in `examples/`, `tests/unit/` and
+`tests/compiler/` (modules used only as imports live in `tests/compiler/mods/`). The last one holds programs written to stress the compiler's
+optimizations (scopes kept in C locals, borrowed operands, direct calls, run-time
+errors). For each file the runner:
 1. Executes `./zox file.zo`
 2. Compiles with `./zoxc file.zo -o tmp_bin`
 3. Executes the compiled binary
-4. Diffs both outputs
+4. Fails if stdout or the exit status differ
 
-This keeps the compiler honest without pretending it already supports the full language.
+Run it from the repository root: imported `.zo` modules and `lib/*.so` are found
+relative to the current directory, in compiled binaries as in the interpreter.
 
 ## Writing Unit Tests
 

@@ -1,0 +1,4 @@
+$ f(n) { ?(n) { _>> 1 } _>> 2 }
+println(f(true));
+println(f(5));
+println("not reached");

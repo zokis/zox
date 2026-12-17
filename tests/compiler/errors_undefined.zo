@@ -1,0 +1,4 @@
+$ f() { println("in f"); _>> missing_name + 1 }
+println("start");
+println(f());
+println("not reached");

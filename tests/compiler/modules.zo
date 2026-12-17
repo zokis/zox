@@ -1,0 +1,15 @@
+~> "./tests/compiler/mods/helper.zo" { fact, next, both, make_adder, mk };
+~> "./tests/compiler/mods/helper.zo" { next as other_next };
+~> string { toString };
+
+println(fact(5));
+println(next()); println(next());
+println(other_next());
+println(both()); println(both());
+let add = make_adder(100);
+println(add(1));
+let p = mk(1, 2);
+println(p.a + p.b);
+
+$ local_use(n) { _>> fact(n) + next() }
+println(local_use(3));

@@ -1,0 +1,4 @@
+$ dup() { let q = 1; let q = 2; _>> q }
+println("start");
+println(dup());
+println("not reached");

@@ -1,333 +1,444 @@
+/* Blocks, control flow, functions and declarations. */
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "internal.h"
 
-void codegen_stmt(Codegen *cg, Stmt *stmt) {
-    if (!stmt) return;
+/* Assigns the block's value to the already declared t<result>, or discards
+   every value when result < 0. */
+void gen_block(Codegen *cg, Stmt **body, size_t body_count, int result, BlockKind kind) {
+  if (result >= 0) cg_line(cg, "t%d = (RuntimeVal *)MK_NIL();", result);
+  if (body_count == 0) return;
 
-    switch (stmt->kind) {
-        case ImportAst: {
-            ImportStmt *import = (ImportStmt *)stmt;
-            char names_label[32], aliases_label[32], mod_name_label[32];
-            sprintf(names_label, "i_n_%d", cg->const_count);
-            sprintf(aliases_label, "i_a_%d", cg->const_count);
-            sprintf(mod_name_label, "m_n_%d", cg->const_count++);
-            cg_emit(cg, "  section .data");
-            cg_emit_data_string(cg, mod_name_label, import->module_name);
-            for (size_t i = 0; i < import->import_count; i++) {
-                char item_label[32];
-                sprintf(item_label, "i_i_%d_%zu", cg->const_count, i);
-                cg_emit_data_string(cg, item_label, import->imports[i]->name);
-            }
-            cg_emit(cg, "    %s_ptr: ", names_label);
-            for (size_t i = 0; i < import->import_count; i++) {
-                cg_emit(cg, "      dq i_i_%d_%zu", cg->const_count, i);
-            }
-            cg_emit(cg, "    %s_ptr: ", aliases_label);
-            for (size_t i = 0; i < import->import_count; i++) {
-                cg_emit(cg, "      dq 0");
-            }
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "  lea rdi, [rel %s]", mod_name_label);
-            cg_emit(cg, "  lea rsi, [rel %s_ptr]", names_label);
-            cg_emit(cg, "  lea rdx, [rel %s_ptr]", aliases_label);
-            cg_emit(cg, "  mov rcx, %zu", import->import_count);
-            cg_emit_call(cg, "zox_rt_import");
-            break;
-        }
+  int wrap = 0;
+  for (size_t i = 0; i < body_count; i++) {
+    if (an_has_signal(body[i])) wrap = 1;
+  }
+  if (wrap) {
+    cg_line(cg, "do {");
+    cg->indent++;
+  }
+  for (size_t i = 0; i < body_count; i++) {
+    int last = i == body_count - 1;
+    int want = last && result >= 0;
+    cg_open(cg);
+    int t = gen_expr(cg, (Expr *)body[i], want);
+    if (want) cg_line(cg, "t%d = t%d;", result, t);
+    cg_close(cg);
+    if (!an_has_signal(body[i])) continue;
+    if (kind == BLOCK_FUNC) cg_line(cg, "if (zrt_fn_cf(&t%d)) break;", result);
+    else if (!last)         cg_line(cg, "if (zrt_block_cf()) break;");
+  }
+  if (wrap) {
+    cg->indent--;
+    cg_line(cg, "} while (0);");
+  }
+}
 
-        case TypeDeclarationAst: {
-            TypeDeclaration *type_decl = (TypeDeclaration *)stmt;
-            char type_label[32];
-            char fields_label[32];
-            size_t i;
+/* Emits the code that computes cond and returns a C expression for its truth. */
+static char *gen_test(Codegen *cg, Expr *cond, const char *message);
 
-            sprintf(type_label, "t_n_%d", cg->const_count);
-            sprintf(fields_label, "t_f_%d", cg->const_count++);
-            cg_emit(cg, "  section .data");
-            cg_emit_data_string(cg, type_label, type_decl->name);
-            for (i = 0; i < type_decl->field_count; i++) {
-                char field_label[64];
-                sprintf(field_label, "%s_%zu", fields_label, i);
-                cg_emit_data_string(cg, field_label, type_decl->fields[i]);
-            }
-            cg_emit(cg, "    %s_ptr:", fields_label);
-            for (i = 0; i < type_decl->field_count; i++) {
-                cg_emit(cg, "      dq %s_%zu", fields_label, i);
-            }
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "  lea rdi, [rel %s]", type_label);
-            cg_emit(cg, "  lea rsi, [rel %s_ptr]", fields_label);
-            cg_emit(cg, "  mov rdx, %zu", type_decl->field_count);
-            cg_emit_call(cg, "zox_rt_declare_type");
-            break;
-        }
-
-        case VarDeclarationAst: {
-            VarDeclaration *var = (VarDeclaration *)stmt;
-            codegen_expr(cg, var->value);
-            cg_push(cg, "rax");
-            cg_emit_call(cg, "z_rt_get_env");
-            cg_emit(cg, "  mov rdi, rax");
-            cg_emit(cg, "  section .data");
-            char var_label[32];
-            sprintf(var_label, "v_n_%d", cg->const_count++);
-            cg_emit_data_string(cg, var_label, var->varname);
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "  lea rsi, [rel %s]", var_label);
-            cg_pop(cg, "rdx");
-            cg_emit_call(cg, "declare_var");
-            break;
-        }
-
-        case AssignListVarAst: {
-            AssignListVar *assign = (AssignListVar *)stmt;
-            cg_emit_call(cg, "z_rt_get_env");
-            cg_emit(cg, "  mov rdi, rax");
-            char label[32];
-            sprintf(label, "alv_%d", cg->const_count++);
-            cg_emit(cg, "  section .data");
-            cg_emit_data_string(cg, label, assign->varname);
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "  lea rsi, [rel %s]", label);
-            cg_emit_call(cg, "lookup_var");
-            cg_push(cg, "rax");
-            codegen_expr(cg, assign->index);
-            cg_push(cg, "rax");
-            codegen_expr(cg, assign->value);
-            cg_emit(cg, "  mov rdx, rax");
-            cg_pop(cg, "rsi");
-            cg_pop(cg, "rdi");
-            cg_emit_call(cg, "zox_rt_list_set");
-            break;
-        }
-
-        case AssignDictVarAst: {
-            AssignDictVar *assign = (AssignDictVar *)stmt;
-            cg_emit_call(cg, "z_rt_get_env");
-            cg_emit(cg, "  mov rdi, rax");
-            char label[32];
-            sprintf(label, "adv_%d", cg->const_count++);
-            cg_emit(cg, "  section .data");
-            cg_emit_data_string(cg, label, assign->varname);
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "  lea rsi, [rel %s]", label);
-            cg_emit_call(cg, "lookup_var");
-            cg_push(cg, "rax");
-            codegen_expr(cg, assign->key);
-            cg_push(cg, "rax");
-            codegen_expr(cg, assign->value);
-            cg_emit(cg, "  mov rdx, rax");
-            cg_pop(cg, "rsi");
-            cg_pop(cg, "rdi");
-            cg_emit_call(cg, "zox_rt_dict_set");
-            break;
-        }
-
-        case IfAst: {
-            IfExpr *if_expr = (IfExpr *)stmt;
-            int label_id = cg->label_count++;
-            char else_label[64], end_label[64];
-            sprintf(else_label, "Z_L_if_else_%d", label_id);
-            sprintf(end_label, "Z_L_if_end_%d", label_id);
-            codegen_expr(cg, if_expr->condition);
-            cg_emit(cg, "  mov rdi, rax");
-            cg_emit_call(cg, "zox_rt_is_true");
-            cg_emit(cg, "  cmp eax, 0");
-            cg_emit(cg, "  je %s", else_label);
-            for (size_t i = 0; i < if_expr->body_count; i++) {
-                codegen_stmt(cg, if_expr->body[i]);
-            }
-            cg_emit(cg, "  jmp %s", end_label);
-            cg_emit(cg, "%s:", else_label);
-            if (if_expr->else_if) {
-                codegen_stmt(cg, (Stmt *)if_expr->else_if);
-            } else if (if_expr->else_body_count > 0) {
-                for (size_t i = 0; i < if_expr->else_body_count; i++) {
-                    codegen_stmt(cg, if_expr->else_body[i]);
-                }
-            }
-            cg_emit(cg, "%s:", end_label);
-            break;
-        }
-
-        case FuncDefAst: {
-            FuncDef *func = (FuncDef *)stmt;
-            int func_id = cg->label_count++;
-            char func_label[64], skip_label[64], params_label[64];
-            char prev_return_label[64];
-            int prev_in_function = cg->in_function;
-            sprintf(func_label, "Z_F_%d", func_id);
-            sprintf(skip_label, "Z_F_skip_%d", func_id);
-            sprintf(params_label, "Z_F_params_%d", func_id);
-            cg_emit(cg, "  jmp %s", skip_label);
-            cg_emit(cg, "  section .data");
-            for (size_t i = 0; i < func->param_count; i++) {
-                char param_label[96];
-                snprintf(param_label, sizeof(param_label), "%s_p%zu", params_label, i);
-                cg_emit_data_string(cg, param_label, func->params[i]);
-            }
-            cg_emit(cg, "    %s_ptr: ", params_label);
-            for (size_t i = 0; i < func->param_count; i++) {
-                cg_emit(cg, "      dq %s_p%zu", params_label, i);
-            }
-            cg_emit(cg, "  section .text");
-            cg_emit(cg, "%s:", func_label);
-            cg_emit(cg, "  push rbp");
-            cg_emit(cg, "  mov rbp, rsp");
-
-            int old_depth = cg->stack_depth;
-            cg->stack_depth = 0;
-            snprintf(prev_return_label, sizeof(prev_return_label), "%s", cg->function_return_label);
-            cg->in_function = 1;
-            snprintf(cg->function_return_label, sizeof(cg->function_return_label), "Z_F_ret_%d", func_id);
-
-            cg_push(cg, "rdi ; parent_env");
-            cg_push(cg, "rsi ; args_array");
-            cg_push(cg, "rdx ; arg_count");
-            cg_emit(cg, "  mov r8, rdx");
-            cg_emit(cg, "  mov rcx, rsi");
-            cg_emit(cg, "  lea rsi, [rel %s_ptr]", params_label);
-            cg_emit(cg, "  mov rdx, %zu", func->param_count);
-            cg_emit_call(cg, "zox_rt_func_setup");
-            cg_pop(cg, "rdi");
-            cg_pop(cg, "rsi");
-            cg_pop(cg, "rdx");
-
-            for (size_t i = 0; i < func->body_count; i++) {
-                codegen_stmt(cg, func->body[i]);
-            }
-
-            cg_emit_call(cg, "MK_NIL");
-            cg_emit(cg, "  jmp %s", cg->function_return_label);
-            cg_emit(cg, "%s:", cg->function_return_label);
-            cg_push(cg, "rax");
-            cg_emit_call(cg, "zox_rt_func_pop");
-            cg_pop(cg, "rax");
-            cg_emit(cg, "  pop rbp");
-            cg_emit(cg, "  ret");
-            cg->in_function = prev_in_function;
-            snprintf(cg->function_return_label, sizeof(cg->function_return_label), "%s", prev_return_label);
-
-            cg_emit(cg, "%s:", skip_label);
-            cg_emit_call(cg, "z_rt_get_env");
-            cg_push(cg, "rax");
-            cg_emit(cg, "  lea rdi, [rel %s_ptr]", params_label);
-            cg_emit(cg, "  mov rsi, %zu", func->param_count);
-            cg_emit(cg, "  lea rdx, [rel %s]", func_label);
-            cg_emit_call(cg, "create_native_fn");
-            cg_push(cg, "rax");
-            cg_emit(cg, "  section .data");
-            char name_label[64];
-            sprintf(name_label, "f_n_%d", cg->const_count++);
-            cg_emit_data_string(cg, name_label, func->name);
-            cg_emit(cg, "  section .text");
-            cg_pop(cg, "rdx");
-            cg_emit(cg, "  lea rsi, [rel %s]", name_label);
-            cg_pop(cg, "rdi");
-            cg_emit_call(cg, "declare_var");
-            cg->stack_depth = old_depth;
-            break;
-        }
-
-        case ReturnAst: {
-            ReturnStmt *ret = (ReturnStmt *)stmt;
-            if (ret->value) codegen_expr(cg, ret->value);
-            else cg_emit_call(cg, "MK_NIL");
-            cg_emit(cg, "  jmp %s", cg->function_return_label);
-            break;
-        }
-
-        case ReturnSuccessAst: {
-            ReturnStmt *ret = (ReturnStmt *)stmt;
-            if (ret->value) codegen_expr(cg, ret->value);
-            else cg_emit_call(cg, "MK_NIL");
-            cg_emit(cg, "  mov rdi, rax");
-            cg_emit_call(cg, "zox_rt_result_ok");
-            cg_emit(cg, "  jmp %s", cg->function_return_label);
-            break;
-        }
-
-        case ReturnErrorAst: {
-            ReturnStmt *ret = (ReturnStmt *)stmt;
-            if (ret->value) codegen_expr(cg, ret->value);
-            else cg_emit_call(cg, "MK_NIL");
-            cg_emit(cg, "  mov rdi, rax");
-            cg_emit_call(cg, "zox_rt_result_err");
-            cg_emit(cg, "  jmp %s", cg->function_return_label);
-            break;
-        }
-
-        case BreakAst: {
-            const char *break_label = cg_current_break_label(cg);
-            if (!break_label) {
-                cg_emit(cg, "  ; invalid break outside loop");
-                cg_emit(cg, "  ud2");
-                break;
-            }
-            cg_emit(cg, "  jmp %s", break_label);
-            break;
-        }
-
-        case ContinueAst: {
-            const char *continue_label = cg_current_continue_label(cg);
-            if (!continue_label) {
-                cg_emit(cg, "  ; invalid continue outside loop");
-                cg_emit(cg, "  ud2");
-                break;
-            }
-            cg_emit(cg, "  jmp %s", continue_label);
-            break;
-        }
-
-        case WhileAst: {
-            WhileExpr *while_expr = (WhileExpr *)stmt;
-            int label_id = cg->label_count++;
-            char start_label[64], end_label[64];
-            sprintf(start_label, "Z_L_while_s_%d", label_id);
-            sprintf(end_label, "Z_L_while_e_%d", label_id);
-            cg_push_loop(cg, end_label, start_label);
-            cg_emit(cg, "%s:", start_label);
-            codegen_expr(cg, while_expr->condition);
-            cg_emit(cg, "  mov rdi, rax");
-            cg_emit_call(cg, "zox_rt_is_true");
-            cg_emit(cg, "  cmp eax, 0");
-            cg_emit(cg, "  je %s", end_label);
-            for (size_t i = 0; i < while_expr->body_count; i++) codegen_stmt(cg, while_expr->body[i]);
-            cg_emit(cg, "  jmp %s", start_label);
-            cg_emit(cg, "%s:", end_label);
-            cg_pop_loop(cg);
-            break;
-        }
-
-        case ForAst: {
-            ForExpr *for_expr = (ForExpr *)stmt;
-            int label_id = cg->label_count++;
-            char start_label[64], continue_label[64], end_label[64];
-            sprintf(start_label, "Z_L_for_s_%d", label_id);
-            sprintf(continue_label, "Z_L_for_c_%d", label_id);
-            sprintf(end_label, "Z_L_for_e_%d", label_id);
-            if (for_expr->initialization) codegen_stmt(cg, (Stmt *)for_expr->initialization);
-            cg_push_loop(cg, end_label, continue_label);
-            cg_emit(cg, "%s:", start_label);
-            if (for_expr->condition) {
-                codegen_expr(cg, for_expr->condition);
-                cg_emit(cg, "  mov rdi, rax");
-                cg_emit_call(cg, "zox_rt_is_true");
-                cg_emit(cg, "  cmp eax, 0");
-                cg_emit(cg, "  je %s", end_label);
-            }
-            for (size_t i = 0; i < for_expr->body_count; i++) codegen_stmt(cg, for_expr->body[i]);
-            cg_emit(cg, "%s:", continue_label);
-            if (for_expr->increment) codegen_expr(cg, for_expr->increment);
-            cg_emit(cg, "  jmp %s", start_label);
-            cg_emit(cg, "%s:", end_label);
-            cg_pop_loop(cg);
-            break;
-        }
-
-        default:
-            codegen_expr(cg, (Expr *)stmt);
-            break;
+static int is_cmp(const char *op, const char **name) {
+  static const struct { const char *op, *name; } table[] = {
+    {"<", "lt"}, {"<=", "le"}, {">", "gt"}, {">=", "ge"}, {"==", "eq"}, {"!=", "ne"},
+  };
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+    if (!strcmp(op, table[i].op)) {
+      *name = table[i].name;
+      return 1;
     }
+  }
+  return 0;
+}
+
+static char *gen_test(Codegen *cg, Expr *cond, const char *message) {
+  char *msg = cg_string(message);
+  char *test = malloc(256);
+  const char *cmp;
+
+  if (cond->stmt.kind == BinaryExprAst && is_cmp(((BinaryExpr *)cond)->operator, &cmp)) {
+    BinaryExpr *bin = (BinaryExpr *)cond;
+    Opnd a = gen_opnd(cg, bin->left, an_is_pure((Stmt *)bin->right));
+    Opnd b = gen_opnd(cg, bin->right, 1);
+    snprintf(test, 256, "zrt_test_%s(%s, %s, %d, %d, %s)", cmp, a.code, b.code, a.owned, b.owned, msg);
+  } else {
+    Opnd a = gen_opnd(cg, cond, 1);
+    snprintf(test, 256, "zrt_cond(%s, %d, %s)", a.code, a.owned, msg);
+  }
+  free(msg);
+  return test;
+}
+
+int gen_if(Codegen *cg, IfExpr *node, int want) {
+  int result = want ? cg_id(cg) : -1;
+
+  if (want) cg_line(cg, "RuntimeVal *t%d;", result);
+  cg_open(cg);
+
+  int is_env = an_needs_env((Stmt *)node->condition, 0) ||
+               an_needs_env_list(node->body, node->body_count);
+  Scope *sc = cg_push_scope(cg, is_env, "if_env");
+  char *test = gen_test(cg, node->condition, "Condition of '?' must be a boolean.\n");
+  int   cond_vars = sc->nvars;
+
+  cg_line(cg, "if (%s) {", test);
+  free(test);
+  cg->indent++;
+  gen_block(cg, node->body, node->body_count, result, BLOCK_PLAIN);
+  cg_scope_cleanup(cg, sc, sc->nvars);
+  cg->indent--;
+  cg_line(cg, "} else {");
+  cg->indent++;
+  cg_scope_cleanup(cg, sc, cond_vars);
+  cg_pop_scope(cg);
+
+  if (node->else_if != NULL) {
+    int t = gen_if(cg, (IfExpr *)node->else_if, want);
+    if (want) cg_line(cg, "t%d = t%d;", result, t);
+  } else if (node->else_body != NULL) {
+    Scope *else_sc = cg_push_scope(cg, an_needs_env_list(node->else_body, node->else_body_count),
+                                   "else_env");
+    gen_block(cg, node->else_body, node->else_body_count, result, BLOCK_PLAIN);
+    cg_scope_cleanup(cg, else_sc, else_sc->nvars);
+    cg_pop_scope(cg);
+  } else if (want) {
+    cg_line(cg, "t%d = (RuntimeVal *)MK_NIL();", result);
+  }
+  cg->indent--;
+  cg_line(cg, "}");
+  cg_close(cg);
+  return result;
+}
+
+static int body_has_signal(Stmt **body, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    if (an_has_signal(body[i])) return 1;
+  }
+  return 0;
+}
+
+/* One pass of a loop body, in a scope of its own. */
+static void gen_loop_body(Codegen *cg, Stmt **body, size_t body_count, int result,
+                          const char *scope_name) {
+  Scope *sc = cg_push_scope(cg, an_needs_env_list(body, body_count), scope_name);
+  /* Drop the previous pass's value first: holding it would make a list the
+     body appends to look shared and force a copy every pass. */
+  if (result >= 0) cg_line(cg, "zrt_release(t%d);", result);
+  gen_block(cg, body, body_count, result, BLOCK_PLAIN);
+  cg_scope_cleanup(cg, sc, sc->nvars);
+  cg_pop_scope(cg);
+  if (body_has_signal(body, body_count)) cg_line(cg, "if (zrt_loop_cf()) break;");
+}
+
+int gen_while(Codegen *cg, WhileExpr *node, int want) {
+  int result = want ? cg_id(cg) : -1;
+
+  if (want) cg_line(cg, "RuntimeVal *t%d = (RuntimeVal *)MK_NIL();", result);
+  cg_open(cg);
+  int is_env = an_needs_env((Stmt *)node->condition, 1) ||
+               an_needs_env_list(node->body, node->body_count);
+  Scope *sc = cg_push_scope(cg, is_env, "while_env");
+  cg_line(cg, "for (;;) {");
+  cg->indent++;
+  char *test = gen_test(cg, node->condition, "Condition of '#' must be a boolean.\n");
+  cg_line(cg, "if (!%s) break;", test);
+  free(test);
+  gen_loop_body(cg, node->body, node->body_count, result, "while_env_loop");
+  cg->indent--;
+  cg_line(cg, "}");
+  cg_scope_cleanup(cg, sc, sc->nvars);
+  cg_pop_scope(cg);
+  cg_close(cg);
+  return result;
+}
+
+int gen_for(Codegen *cg, ForExpr *node, int want) {
+  int result = want ? cg_id(cg) : -1;
+
+  if (want) cg_line(cg, "RuntimeVal *t%d = (RuntimeVal *)MK_NIL();", result);
+  cg_open(cg);
+  int is_env = an_needs_env((Stmt *)node->initialization, 0) ||
+               an_needs_env((Stmt *)node->condition, 1) ||
+               an_needs_env((Stmt *)node->increment, 1) ||
+               an_needs_env_list(node->body, node->body_count);
+  Scope *sc = cg_push_scope(cg, is_env, "for_env");
+  cg_open(cg);
+  gen_expr(cg, node->initialization, 0);
+  cg_close(cg);
+  cg_line(cg, "for (;;) {");
+  cg->indent++;
+  char *test = gen_test(cg, node->condition, "Condition of '@' must be a boolean.\n");
+  cg_line(cg, "if (!%s) break;", test);
+  free(test);
+  gen_loop_body(cg, node->body, node->body_count, result, "for_env_loop");
+  cg_open(cg);
+  gen_expr(cg, node->increment, 0);
+  cg_close(cg);
+  cg->indent--;
+  cg_line(cg, "}");
+  cg_scope_cleanup(cg, sc, sc->nvars);
+  cg_pop_scope(cg);
+  cg_close(cg);
+  return result;
+}
+
+int gen_scoped_block(Codegen *cg, ScopedBlockExpr *node, int want) {
+  /* The block catches `_>>` even when its value is not used. */
+  int caught = body_has_signal(node->body, node->body_count);
+  int result = (want || caught) ? cg_id(cg) : -1;
+
+  if (result >= 0) cg_line(cg, "RuntimeVal *t%d;", result);
+  cg_open(cg);
+  Scope *sc = cg_push_scope(cg, an_needs_env_list(node->body, node->body_count), "block_env");
+  gen_block(cg, node->body, node->body_count, result, BLOCK_PLAIN);
+  if (caught) cg_line(cg, "zrt_block_catch(&t%d);", result);
+  cg_scope_cleanup(cg, sc, sc->nvars);
+  cg_pop_scope(cg);
+  cg_close(cg);
+  if (result >= 0 && !want) {
+    cg_line(cg, "zrt_release(t%d);", result);
+    return -1;
+  }
+  return result;
+}
+
+int gen_match(Codegen *cg, MatchExpr *node, int want) {
+  int result = want ? cg_id(cg) : -1;
+
+  if (want) cg_line(cg, "RuntimeVal *t%d = (RuntimeVal *)MK_NIL();", result);
+  cg_open(cg);
+  int target = gen_expr(cg, node->target, 1);
+  cg_line(cg, "do {");
+  cg->indent++;
+  for (size_t i = 0; i < node->case_count; i++) {
+    MatchCase *c = node->cases[i];
+    cg_open(cg);
+    if (c->condition != NULL) {
+      Opnd o = gen_opnd(cg, c->condition, 1);
+      int m = cg_id(cg);
+      cg_line(cg, "int m%d = zrt_match(t%d, %s);", m, target, o.code);
+      opnd_drop(cg, &o);
+      cg_line(cg, "if (m%d) {", m);
+      cg->indent++;
+    }
+    int branch = gen_expr(cg, node->cases[i]->branch, want);
+    if (want) cg_line(cg, "t%d = t%d;", result, branch);
+    cg_line(cg, "break;"); /* first match wins */
+    if (c->condition != NULL) {
+      cg->indent--;
+      cg_line(cg, "}");
+    }
+    cg_close(cg);
+    if (c->condition == NULL) break; /* cases after a wildcard never run */
+  }
+  cg->indent--;
+  cg_line(cg, "} while (0);");
+  cg_line(cg, "zrt_release(t%d);", target);
+  cg_close(cg);
+  return result;
+}
+
+/* ---- Functions --------------------------------------------------------------
+
+   Every function becomes zd_<N>(closure_env, params...), which takes over the
+   caller's reference to each argument, and a zf_<N>(closure_env, args) adapter
+   with the signature FunctionVal.compiled expects.
+
+   A function defined by the program body whose body needs no Environment keeps
+   its parameters and locals in C locals. Any other function runs in a func_env
+   exactly like the interpreter's. */
+
+static void write_string_array(FILE *f, const char *name, char **items, size_t count) {
+  fprintf(f, "static char *%s[] = {", name);
+  for (size_t i = 0; i < count; i++) {
+    cg_write_string(f, items[i]);
+    fputs(", ", f);
+  }
+  fputs("NULL};\n", f);
+}
+
+static int distinct_params(FuncDef *node) {
+  for (size_t i = 0; i < node->param_count; i++) {
+    for (size_t j = i + 1; j < node->param_count; j++) {
+      if (!strcmp(node->params[i], node->params[j])) return 0;
+    }
+  }
+  return 1;
+}
+
+int gen_func_def(Codegen *cg, FuncDef *node, int top_level, int want) {
+  int       fn = cg_id(cg);
+  int       ce = cg_id(cg);
+  int       result = cg_id(cg);
+  size_t    n = node->param_count;
+  NameInfo *ni = top_level ? an_find_name(cg, node->name) : NULL;
+  int       is_global = ni && ni->is_top_fn;
+  int       is_static = top_level && distinct_params(node) &&
+                        !an_needs_env_list(node->body, node->body_count);
+  char      params_name[64];
+  int      *param_ids = calloc(n ? n : 1, sizeof(int));
+
+  snprintf(params_name, sizeof(params_name), "zf_%d_params", fn);
+  write_string_array(cg->decls, params_name, node->params, n);
+  if (is_global) {
+    ni->fn_id     = fn;
+    ni->generated = 1;
+  }
+
+  /* Prototype of the direct entry; the parameters are named as the body will
+     use them. */
+  char *proto_buf = NULL;
+  size_t proto_len = 0;
+  FILE *proto = open_memstream(&proto_buf, &proto_len);
+  fprintf(proto, "static RuntimeVal *zd_%d(Environment *e%d", fn, ce);
+  for (size_t i = 0; i < n; i++) {
+    param_ids[i] = cg_id(cg);
+    fprintf(proto, ", RuntimeVal *%c%d", is_static ? 'v' : 'p', param_ids[i]);
+  }
+  fputc(')', proto);
+  fclose(proto);
+  fprintf(cg->decls, "%s;\n", proto_buf);
+
+  /* The body, into buffers of its own. */
+  FILE  *saved_out = cg->out, *saved_hoist = cg->hoist;
+  int    saved_indent = cg->indent, saved_self = cg->self_fn;
+  int    saved_lazy = cg->top_lazy, saved_used = cg->top_used;
+  char   saved_top[sizeof(cg->top_code)];
+  memcpy(saved_top, cg->top_code, sizeof(saved_top));
+  Scope *saved_scope = cg->scope;
+  char  *body_buf = NULL, *hoist_buf = NULL;
+  size_t body_len = 0, hoist_len = 0;
+
+  cg->out    = open_memstream(&body_buf, &body_len);
+  cg->hoist  = open_memstream(&hoist_buf, &hoist_len);
+  cg->indent = 1;
+  if (is_global) cg->self_fn = (int)(ni - cg->names);
+  /* A function defined by the program body closes over the global (or module)
+     scope itself; any other finds it by walking up from its closure. */
+  if (top_level) {
+    snprintf(cg->top_code, sizeof(cg->top_code), "e%d", ce);
+    cg->top_lazy = 0;
+  } else {
+    snprintf(cg->top_code, sizeof(cg->top_code), "zt%d", fn);
+    cg->top_lazy = 1;
+    cg->top_used = 0;
+  }
+
+  /* Names resolve against this function alone: what it does not declare is
+     looked up at run time in its closure environment. */
+  cg->scope = NULL;
+  cg_line(cg, "(void)e%d;", ce);
+  cg_line(cg, "RuntimeVal *t%d;", result);
+  if (is_static) {
+    cg_push_closure_scope(cg, ce);
+    Scope *root = cg_push_scope(cg, 0, NULL);
+    for (size_t i = 0; i < n; i++) {
+      Var *v = cg_declare_static(cg, node->params[i], 1);
+      v->id = param_ids[i];
+    }
+    gen_block(cg, node->body, node->body_count, result, BLOCK_FUNC);
+    cg_scope_cleanup(cg, root, root->nvars);
+  } else {
+    int env = cg_id(cg);
+    cg_line(cg, "Environment *e%d = create_environment(e%d, \"func_env\");", env, ce);
+    for (size_t i = 0; i < n; i++) {
+      char *name = cg_string(node->params[i]);
+      cg_line(cg, "declare_var(e%d, %s, p%d);", env, name, param_ids[i]);
+      cg_line(cg, "zrt_release(p%d);", param_ids[i]);
+      free(name);
+    }
+    cg_push_closure_scope(cg, env); /* the func_env itself */
+    gen_block(cg, node->body, node->body_count, result, BLOCK_FUNC);
+    cg_line(cg, "free_environment(e%d);", env);
+  }
+  cg_line(cg, "return t%d;", result);
+  if (cg->top_lazy && cg->top_used) {
+    fprintf(cg->hoist, "  Environment *zt%d = zrt_top(e%d);\n", fn, ce);
+  }
+  fclose(cg->out);
+  fclose(cg->hoist);
+  cg->top_lazy = saved_lazy;
+  cg->top_used = saved_used;
+  memcpy(cg->top_code, saved_top, sizeof(saved_top));
+
+  cg->out       = saved_out;
+  cg->hoist     = saved_hoist;
+  cg->indent    = saved_indent;
+  cg->scope     = saved_scope;
+  cg->self_fn   = saved_self;
+
+  fprintf(cg->funcs, "/* %s */\n%s {\n%s%s}\n\n", node->name, proto_buf, hoist_buf, body_buf);
+  fprintf(cg->funcs, "static RuntimeVal *zf_%d(Environment *e, RuntimeVal **args) {\n", fn);
+  fprintf(cg->funcs, "  %sreturn zd_%d(e", n ? "" : "(void)args; ", fn);
+  for (size_t i = 0; i < n; i++) fprintf(cg->funcs, ", args[%zu]", i);
+  fputs(");\n}\n\n", cg->funcs);
+  free(proto_buf);
+  free(body_buf);
+  free(hoist_buf);
+  free(param_ids);
+
+  int   t = cg_id(cg);
+  cg_line(cg, "RuntimeVal *t%d = zrt_func_def(e%d, \"%s\", %s, %zu, zf_%d);",
+          t, cg_cur_env(cg), node->name, params_name, n, fn);
+  if (!want) {
+    cg_line(cg, "zrt_release(t%d);", t);
+    return -1;
+  }
+  return t;
+}
+
+/* Declarations without sub-expressions run through the evaluator itself, on a
+   static copy of their AST node. */
+int gen_type_declaration(Codegen *cg, TypeDeclaration *node, int want) {
+  int  id = cg_id(cg);
+  char fields_name[64];
+
+  snprintf(fields_name, sizeof(fields_name), "ztype_%d_fields", id);
+  write_string_array(cg->decls, fields_name, node->fields, node->field_count);
+  fprintf(cg->decls, "static TypeDeclaration ztype_%d = {{TypeDeclarationAst}, ", id);
+  cg_write_string(cg->decls, node->name);
+  fprintf(cg->decls, ", %s, %zu};\n", fields_name, node->field_count);
+
+  int t = cg_id(cg);
+  cg_line(cg, "RuntimeVal *t%d = eval_type_declaration(&ztype_%d, e%d);", t, id, cg_cur_env(cg));
+  if (!want) {
+    cg_line(cg, "zrt_release(t%d);", t);
+    return -1;
+  }
+  return t;
+}
+
+int gen_import(Codegen *cg, ImportStmt *node, int want) {
+  int id = cg_id(cg);
+
+  for (size_t i = 0; i < node->import_count; i++) {
+    fprintf(cg->decls, "static ImportItem zimport_%d_%zu = {", id, i);
+    cg_write_string(cg->decls, node->imports[i]->name);
+    fputs(", ", cg->decls);
+    cg_write_string(cg->decls, node->imports[i]->alias);
+    fputs("};\n", cg->decls);
+  }
+  fprintf(cg->decls, "static ImportItem *zimport_%d_items[] = {", id);
+  for (size_t i = 0; i < node->import_count; i++) {
+    fprintf(cg->decls, "&zimport_%d_%zu, ", id, i);
+  }
+  fputs("NULL};\n", cg->decls);
+  fprintf(cg->decls, "static ImportStmt zimport_%d = {{ImportAst}, ", id);
+  cg_write_string(cg->decls, node->module_name);
+  fprintf(cg->decls, ", zimport_%d_items, %zu};\n", id, node->import_count);
+
+  int t = cg_id(cg);
+  int module = cg_module_index(cg, node->module_name);
+  if (module >= 0) {
+    cg_line(cg, "RuntimeVal *t%d = eval_import_compiled(&zimport_%d, e%d, zmod_%d);",
+            t, id, cg_cur_env(cg), module);
+  } else {
+    cg_line(cg, "RuntimeVal *t%d = eval_import_stmt(&zimport_%d, e%d);", t, id, cg_cur_env(cg));
+  }
+  if (!want) {
+    cg_line(cg, "zrt_release(t%d);", t);
+    return -1;
+  }
+  return t;
 }

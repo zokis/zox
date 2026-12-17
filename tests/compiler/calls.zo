@@ -1,0 +1,70 @@
+-# Direct calls, forward references, reassigned functions, closures.
+$ early() { _>> later(3) }
+$ later(x) { _>> x * 2 }
+println(early());
+
+$ is_even(n) { ?(n == 0) { _>> true } _>> is_odd(n - 1) }
+$ is_odd(n) { ?(n == 0) { _>> false } _>> is_even(n - 1) }
+println(is_even(10)); println(is_odd(7));
+
+$ hook() { _>> "old" }
+$ call_hook() { _>> hook() }
+println(call_hook());
+$ other() { _>> "new" }
+hook = other;
+println(call_hook());
+
+$ apply(f, x) { _>> f(x) }
+$ twice(x) { _>> x * 2 }
+println(apply(twice, 21));
+println(apply(len, {1, 2, 3}));
+
+$ fact(n) { ?(n <= 1) { _>> 1 } _>> n * fact(n - 1) }
+println(fact(10));
+$ fib(n) { ?(n < 2) { n } : { fib(n - 1) + fib(n - 2) } }
+println(fib(15));
+
+$ make_counter(start) {
+    let n = start;
+    $ inc(by) { _>> n + by }
+    _>> inc
+}
+let c = make_counter(10);
+println(c(5));
+println(c(6));
+
+$ closures_in_loop() {
+    let fs = {};
+    @(let i = 0; i < 3; i = i + 1) {
+        let k = i * 2;
+        $ f(x) { _>> x + k }
+        fs << f
+    };
+    _>> fs
+}
+let fs = closures_in_loop();
+println(fs[0](1)); println(fs[1](1)); println(fs[2](1));
+
+$ mixed(n) {
+    let total = 0;
+    @(let i = 0; i < n; i = i + 1) {
+        let sq = i * i;
+        total = total + sq
+    };
+    $ add(x) { _>> x + total }
+    _>> add(1)
+}
+println(mixed(5));
+
+$ no_args() { _>> 42 }
+println(no_args());
+$ many(a, b, c, d) { _>> a + b * c - d }
+println(many(1, 2, 3, 4));
+
+$ shadows_builtin_arg(len) { _>> len + 1 }
+println(shadows_builtin_arg(1));
+
+type Pt { x, y };
+$ make(i) { _>> Pt(i, -i) }
+let pt = make(3);
+println(pt.x); println(pt.y);

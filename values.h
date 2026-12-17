@@ -59,6 +59,10 @@ typedef struct {
   RuntimeVal *(*builtin_func)(Environment *env, RuntimeVal **args,
                                size_t arg_count);
   int mutates_arg0; /* builtin updates its first argument in place (e.g. setdefault) */
+  /* Body compiled ahead of time by zoxc, or NULL for an interpreted function.
+     closure_env is `env`; the callee takes over the caller's reference to
+     every argument and binds the parameters itself. */
+  RuntimeVal *(*compiled)(Environment *closure_env, RuntimeVal **args);
 } FunctionVal;
 
 typedef struct {

@@ -1,0 +1,107 @@
+-# Static scopes: locals that live in C variables must behave exactly like
+-# Environment-backed ones. Every function here is defined by the program body.
+~> string { toString };
+
+$ shadow(n) {
+    let x = n;
+    ?(n > 0) {
+        let x = n * 2;
+        println("inner " + toString(x))
+    };
+    println("outer " + toString(x));
+    @(let i = 0; i < 4; i = i + 1) {
+        let x = i * 10;
+        ?(i == 1) { __> }
+        ?(i == 3) { ~!! }
+        println("loop " + toString(x))
+    };
+    x
+}
+println(shadow(5));
+println(shadow(0));
+
+$ find_pair(limit) {
+    @(let a = 1; a < limit; a = a + 1) {
+        @(let b = a; b < limit; b = b + 1) {
+            ?(a * b == 42) { _>> {a, b} }
+            ?(a * b > 100) { ~!! }
+        }
+    };
+    _>> nil
+}
+println(find_pair(50));
+println(find_pair(5));
+
+let g = 5;
+$ late_shadow() {
+    let before = g;
+    let g = 7;
+    _>> before * 100 + g
+}
+println(late_shadow());
+println(g);
+
+let counter = 100;
+$ bump() {
+    let seen = counter;
+    counter = counter + 1;
+    _>> seen + counter
+}
+println(bump());
+println(bump());
+println(counter);
+
+$ else_scopes(n) {
+    let big = n > 2;
+    ?(big) {
+        let tag = "big";
+        println(tag + " " + toString(big))
+    } : {
+        let tag = "small";
+        println(tag)
+    };
+    ?(n > 100) { 1 } :? (n > 50) { 2 } :? (n > 10) { 3 } : { 4 }
+}
+println(else_scopes(1));
+println(else_scopes(60));
+println(else_scopes(5));
+
+$ while_locals(n) {
+    let total = 0;
+    #(n > 0) {
+        let sq = n * n;
+        ?(sq % 2 == 0) { n = n - 1; __> }
+        total = total + sq;
+        n = n - 1
+    };
+    total
+}
+println(while_locals(10));
+
+$ block_ret() {
+    let r = |{
+        @(let i = 0; i < 10; i = i + 1) { ?(i == 3) { _>> i * 100 } };
+        _>> -1
+    }|;
+    _>> r + 1
+}
+println(block_ret());
+
+$ sign(x) { ?(x < 0) { _>> -1 } : { ?(x == 0) { _>> 0 } : { _>> 1 } } }
+println(sign(-4)); println(sign(0)); println(sign(9));
+
+$ last_is_let() { let z = 41; let y = z + 1; y }
+println(last_is_let());
+
+$ no_value() { let a = 1; a = a + 1 }
+println(no_value());
+
+$ params_assigned(n) {
+    let steps = 0;
+    #(n > 1) {
+        ?(n % 2 == 0) { n = n / 2 } : { n = n * 3 + 1 };
+        steps = steps + 1
+    };
+    steps
+}
+println(params_assigned(27));

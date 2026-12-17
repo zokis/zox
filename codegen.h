@@ -4,23 +4,8 @@
 #include "ast.h"
 #include <stdio.h>
 
-typedef struct {
-    FILE *output;
-    int label_count;
-    int const_count;
-    int stack_depth;
-    int loop_depth;
-    char break_labels[64][64];
-    char continue_labels[64][64];
-    int in_function;
-    char function_return_label[64];
-} Codegen;
-
-Codegen *create_codegen(FILE *output);
-void free_codegen(Codegen *cg);
-
-void codegen_program(Codegen *cg, Program *program);
-void codegen_stmt(Codegen *cg, Stmt *stmt);
-void codegen_expr(Codegen *cg, Expr *expr);
+/* Translates a parsed program into one C translation unit that includes
+   zox_rt.h and defines zox_main(). Returns 0 on failure. */
+int codegen_program(Program *program, const char *source_name, FILE *output);
 
 #endif

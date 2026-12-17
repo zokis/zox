@@ -1,17 +1,20 @@
-# Zox v1.0.0
+# Zox v1.1.0
 
-Zox is a small interpreted, expression-based language written in C.
+Zox is a small expression-based language written in C. It runs on an
+interpreter and can also be compiled ahead of time to native binaries.
 
 It exists as an educational interpreter: lexer, parser, AST, evaluator,
 scopes, native modules, dynamic modules, and manual memory management are kept
 visible and hackable.
 
-This repository is now treated as the stable `v1.0.0` baseline.
+`v1.0.0` is the stable interpreter baseline; `v1.1.0` adds the `zoxc` compiler.
 
 ## Build
 
 ```bash
-make          # release build
+make          # release build: zox, zoxc and libzoxrt.a
+make compiler # zoxc and its runtime only
+make compiler-test # compare zox vs zoxc on examples and unit tests
 make dev      # AddressSanitizer build
 make libs     # build lib/*.so dynamic modules
 make full     # core + dynamic modules
@@ -56,6 +59,37 @@ Zox REPL
 >>> xs[1]
 2
 ```
+
+## Compiler
+
+`zoxc` compiles a Zox program to C and calls the system C compiler to produce a
+native binary, linked against the Zox runtime (`libzoxrt.a`):
+
+```text
+script.zo -> zoxc -> script.c -> cc -> binary
+                                  ^
+                            libzoxrt.a
+```
+
+```bash
+./zoxc script.zo -o script       # native binary
+./zoxc script.zo --emit-c out.c  # only the generated C
+./zoxc script.zo -o script -O3 -g --strip
+```
+
+The generated C is the evaluator unrolled, so a compiled program behaves like
+`./zox script.zo` (same output and exit status), including value semantics and
+closures. Every language feature is supported. Imported `.zo` modules are
+compiled into the binary, which therefore does not need them at run time. Native
+`lib/*.so` modules are still loaded with `dlopen`, from the same paths as the
+interpreter.
+
+Compiled programs run roughly 2x to 14x faster than the interpreter on the
+benchmarks in [`COMPILER_PLAN.md`](COMPILER_PLAN.md) (locals live in C
+variables, operators are inline, calls to top-level functions are direct), with
+the same memory use. The plan also lists what is still open. Requires Linux and a C compiler
+(`CC`, default `cc`). `zoxc` finds `libzoxrt.a` next to itself, in `../lib/zox`,
+or in `$ZOX_RUNTIME_DIR`.
 
 ## Language
 
@@ -269,9 +303,13 @@ Pipeline:
 
 ```text
 source -> lexer -> parser -> AST -> evaluator -> RuntimeVal
-                              |
+                              |   \         |
+                              |    \        v
+                              |     \   Environment
+                              |      \      ^
+                              |       +-> codegen -> C -> cc -> binary (libzoxrt.a)
                               v
-                         Environment
+                    .zoxc AST cache
 ```
 
 Main areas:
@@ -282,6 +320,7 @@ Main areas:
 | Parser | `parser/*.c`, `parser/parser_internal.h`, `parser.h` |
 | AST | `ast/*.c`, `ast.h` |
 | Evaluator | `eval/*.c`, `eval/eval_internal.h`, `eval.h` |
+| Compiler | `zoxc.c`, `codegen/*.c`, `codegen.h`, `zox_rt.c`, `zox_rt.h` |
 | Runtime values | `values.c`, `values.h` |
 | Environment | `env.c`, `env.h` |
 | Builtins | `builtins.c`, `builtins.h` |
@@ -305,6 +344,7 @@ Runtime ownership:
 - [`docs/testing.md`](docs/testing.md) — Unit testing guide and framework
 - [`docs/language-spec.md`](docs/language-spec.md) — Language specification
 - [`docs/architecture.md`](docs/architecture.md) — Interpreter architecture
+- [`COMPILER_PLAN.md`](COMPILER_PLAN.md) — `zoxc` design and roadmap
 
 ## Examples
 
@@ -321,6 +361,11 @@ make full
 ./zox tests/run_unit_tests.zo        # all unit tests (25 tests)
 ./zox tests/run_libs_unit_tests.zo   # library tests (3 libs)
 ./zox tests/unit/recursion.zo        # single test file
+```
+
+**Compiler tests** (compiled binary vs interpreter):
+```bash
+make compiler-test
 ```
 
 **Legacy regression tests** (output comparison):

@@ -19,7 +19,7 @@ SRCS    = main.c \
           malloc_safe.c zox_alloc.c env.c debug.c hash.c builtins.c global.c native_modules.c
 
 # Compiler sources (parser + codegen only, no eval/runtime)
-ZOXC_SRCS = zoxc.c codegen/core.c codegen/stmt.c codegen/expr.c \
+ZOXC_SRCS = zoxc.c codegen/core.c codegen/analysis.c codegen/stmt.c codegen/expr.c \
             $(AST_SRCS) \
             $(PARSER_SRCS) \
             values.c env.c \
@@ -29,6 +29,13 @@ LIBS     = -lm -ldl -Wl,--export-dynamic
 BIN      = zox
 CPPFLAGS = -DZOX_ALLOC_STATS=$(ZOX_ALLOC_STATS)
 
+# Runtime linked into every binary zoxc produces: the interpreter without its
+# main(), plus the helpers the generated C calls.
+RT_LIB   = libzoxrt.a
+RT_DIR   = build/rt
+RT_SRCS  = zox_rt.c $(filter-out main.c,$(SRCS))
+RT_OBJS  = $(RT_SRCS:%.c=$(RT_DIR)/%.o)
+
 CFLAGS_RELEASE = -O2 $(CPPFLAGS)
 CFLAGS_DEV     = -g -fsanitize=address -fno-omit-frame-pointer $(CPPFLAGS)
 CFLAGS_LIB     = -shared -fPIC -O2 $(CPPFLAGS)
@@ -37,7 +44,7 @@ CFLAGS_LIB     = -shared -fPIC -O2 $(CPPFLAGS)
 LIB_SRCS := $(wildcard lib/*.c)
 LIB_SOS  := $(LIB_SRCS:.c=.so)
 
-.PHONY: all dev alloc-stats compiler compiler-test test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
+.PHONY: all dev alloc-stats compiler runtime compiler-test test libs buildlib full fulldev testlib testlibs perf perf-update bench-leak clean install listlibs help
 
 ## Build interpreter and compiler (default).
 all: $(BIN) zoxc
@@ -45,13 +52,26 @@ all: $(BIN) zoxc
 $(BIN): $(SRCS)
 	$(CC) $(CFLAGS_RELEASE) -o $(BIN) $(SRCS) $(LIBS)
 
-## Build AOT compiler binary.
+## Build AOT compiler binary and the runtime it links against.
 compiler: zoxc
 
-zoxc: $(ZOXC_SRCS)
+zoxc: $(ZOXC_SRCS) codegen.h codegen/internal.h $(RT_LIB)
 	$(CC) $(CFLAGS_RELEASE) -o zoxc $(ZOXC_SRCS) -lm
 
-## Run compiler equivalence tests against supported examples.
+## Build the runtime library for compiled programs.
+runtime: $(RT_LIB)
+
+$(RT_LIB): $(RT_OBJS)
+	rm -f $@
+	ar rcs $@ $(RT_OBJS)
+
+$(RT_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_RELEASE) -MMD -MP -c -o $@ $<
+
+-include $(RT_OBJS:.o=.d)
+
+## Compare zox vs zoxc output on the examples and the unit tests.
 compiler-test: all
 	@bash scripts/test_compiler.sh
 
@@ -110,12 +130,16 @@ bench-leak: fulldev
 
 ## Remove binaries and compiled libs.
 clean:
-	rm -f $(BIN) zoxc $(LIB_SOS)
+	rm -f $(BIN) zoxc $(RT_LIB) $(LIB_SOS)
+	rm -rf $(RT_DIR)
 
 ## Install into /usr/local/bin.
 install: all
 	cp $(BIN) /usr/local/bin/$(BIN)
 	cp zoxc /usr/local/bin/zoxc
+	mkdir -p /usr/local/lib/zox/eval
+	cp $(RT_LIB) *.h /usr/local/lib/zox/
+	cp eval/*.h /usr/local/lib/zox/eval/
 
 ## List available libs.
 listlibs:
@@ -128,8 +152,8 @@ help:
 	@echo "  make          - build zox and zoxc (release)"
 	@echo "  make dev      - build core with AddressSanitizer"
 	@echo "  make alloc-stats - build core with allocator stats enabled"
-	@echo "  make compiler - build zoxc only"
-	@echo "  make compiler-test - compare zox vs zoxc on supported examples"
+	@echo "  make compiler - build zoxc and its runtime (libzoxrt.a)"
+	@echo "  make compiler-test - compare zox vs zoxc on the examples and unit tests"
 	@echo "  make libs     - build all libs in lib/*.c"
 	@echo "  make buildlib LIB=json  - build lib/json.so"
 	@echo "  make full     - core + all libs"

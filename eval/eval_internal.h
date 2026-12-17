@@ -86,9 +86,16 @@ RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env);
 int          is_lvalue_expr(Expr *expr);
 RuntimeVal **resolve_slot(Expr *expr, Environment *env);
 RuntimeVal  *resolve_mut(Expr *expr, Environment *env);
+RuntimeVal **indexed_slot(RuntimeVal *container, int idx);
+RuntimeVal **member_slot(RuntimeVal *object, const char *member);
+void         store_in_slot(RuntimeVal **slot, RuntimeVal *value);
+RuntimeVal  *zox_call_function_owned(FunctionVal *func, Environment *env,
+                                     RuntimeVal **args, size_t arg_count);
 
 /* eval_import.c */
 char       *find_module_path(const char *module_name);
 RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env);
+RuntimeVal *eval_import_compiled(ImportStmt *import_stmt, Environment *env,
+                                 void (*body)(Environment *module_env));
 
 #endif /* EVAL_INTERNAL_H */

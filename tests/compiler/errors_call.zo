@@ -1,0 +1,4 @@
+$ f(a, b) { _>> a + b }
+println("start");
+println(f(1));
+println("not reached");

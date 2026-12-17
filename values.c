@@ -246,6 +246,7 @@ FunctionVal *MK_FUNCTION(char **params, size_t param_count, Stmt **body,
   val->env            = env != NULL ? capture_environment(env) : NULL;
   val->mutates_arg0   = 0;
   val->builtin_func   = builtin_func;
+  val->compiled       = NULL;
   return val;
 }
 

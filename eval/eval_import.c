@@ -182,6 +182,34 @@ static int is_zox_file(const char *path) {
   return 0;
 }
 
+/* Hands a module that has just run to the importer: as a value for
+   `~> name;`, or as the listed items for `~> name { a, b };`. */
+static RuntimeVal *finish_module_import(Environment *module_env, ImportStmt *import_stmt,
+                                        Environment *env) {
+  RuntimeVal *result = (RuntimeVal *)MK_NIL();
+  if (import_stmt->import_count == 0) {
+    result = (RuntimeVal *)MK_MODULE(module_env);
+  } else {
+    declare_import_items(env, module_env, import_stmt, import_stmt->module_name);
+  }
+  free_environment(module_env);
+  return result;
+}
+
+/* Import of a .zo module that zoxc compiled into the program: body runs the
+   module's statements in its Environment. Built-in modules still win, exactly
+   as in eval_import_stmt. */
+RuntimeVal *eval_import_compiled(ImportStmt *import_stmt, Environment *env,
+                                 void (*body)(Environment *module_env)) {
+  RuntimeVal *res = eval_import_native(import_stmt, env);
+  if (res) return res;
+
+  Environment *module_env = create_environment(builtins_env, import_stmt->module_name);
+  module_env->is_toplevel = 1;
+  body(module_env);
+  return finish_module_import(module_env, import_stmt, env);
+}
+
 RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
   RuntimeVal *res = eval_import_native(import_stmt, env);
   if (res) return res;
@@ -231,14 +259,7 @@ RuntimeVal *eval_import_stmt(ImportStmt *import_stmt, Environment *env) {
     module_env->owned_program = program;
     run_program(program, module_env);
 
-    RuntimeVal *result = (RuntimeVal *)MK_NIL();
-    if (import_stmt->import_count == 0) {
-      result = (RuntimeVal *)MK_MODULE(module_env);
-    } else {
-      declare_import_items(env, module_env, import_stmt, import_stmt->module_name);
-    }
-
-    free_environment(module_env);
+    RuntimeVal *result = finish_module_import(module_env, import_stmt, env);
     zox_free_buf(ZOX_BUF_IO, full_path);
     return result;
   }

@@ -3,14 +3,142 @@
 
 #include "../codegen.h"
 
-void cg_emit(Codegen *cg, const char *fmt, ...);
-void cg_emit_data_string(Codegen *cg, const char *label, const char *value);
-void cg_push(Codegen *cg, const char *reg);
-void cg_pop(Codegen *cg, const char *reg);
-void cg_emit_call(Codegen *cg, const char *fn);
-void cg_push_loop(Codegen *cg, const char *break_label, const char *continue_label);
-void cg_pop_loop(Codegen *cg);
-const char *cg_current_break_label(Codegen *cg);
-const char *cg_current_continue_label(Codegen *cg);
+/* The generated C is the evaluator unrolled (see zox_rt.h). Conventions:
+     tN  RuntimeVal *   value of an expression, owned by the generated code
+     vN  RuntimeVal *   a variable that lives in a C local
+     eN  Environment *  a scope that is a real Environment
+     sN  RuntimeVal **  a place being written
+   gen_expr() emits the code for an expression and returns the number of the
+   temporary holding its value, or -1 when the value is not wanted.
+
+   Scopes. A scope is "static" (its variables are C locals) unless something in
+   it needs the real Environment: a closure capturing its variables, an import,
+   a type declaration, or a declaration that runs conditionally or repeatedly.
+   A static scope never contains an Environment-backed one, so a lookup that
+   falls through to the Environment always sees every enclosing variable. */
+
+typedef struct {
+  char *name;
+  int   id;
+  int   is_param;
+} Var;
+
+typedef struct Scope {
+  struct Scope *parent;
+  int   is_env;    /* variables live in Environment e<env_id> */
+  int   env_id;
+  int   declares;  /* false for the closure environment of a function */
+  Var  *vars;
+  int   nvars, cap;
+} Scope;
+
+typedef struct {
+  char  *name;
+  int    decls;       /* declarations of this name anywhere in the program */
+  int    assigned;    /* `name = ...` anywhere in the program */
+  int    is_top_fn;   /* defined by a function statement of the program body */
+  int    generated;   /* its definition has been generated */
+  int    fn_id;
+  size_t param_count;
+  int    def_index;   /* statement of the program body that defines it */
+} NameInfo;
+
+typedef struct ModUnit {
+  char    *path;
+  Program *program;
+} ModUnit;
+
+typedef struct {
+  FILE *out;    /* body of the function being emitted */
+  FILE *hoist;  /* C locals of the function being emitted */
+  FILE *decls;  /* prototypes and static data, ahead of every function */
+  FILE *funcs;  /* finished function definitions */
+  int   indent;
+  Scope *scope;
+  int   next_id;
+  NameInfo *names;
+  size_t    nnames, names_cap;
+  int   top_index; /* statement of the program body being generated */
+  /* C expression for the global or module Environment of the code being
+     emitted. Inside a nested function it is found at run time, and only when a
+     direct call needs it (top_lazy; top_used says one did). */
+  char  top_code[40];
+  int   top_lazy, top_used;
+  struct ModUnit *mods; /* unit 0 is the program; the rest are imported .zo modules */
+  size_t nmods, mods_cap;
+  int   unit;
+  int   self_fn;   /* index in names of the global function being generated */
+} Codegen;
+
+typedef enum {
+  BLOCK_PLAIN, /* if/else, loop body, scoped block */
+  BLOCK_FUNC   /* function body: a pending return ends it and becomes its value */
+} BlockKind;
+
+typedef enum { RES_LOCAL, RES_ENV } ResKind;
+typedef struct {
+  ResKind kind;
+  int     id; /* variable number, or the number of the Environment to look in */
+} Res;
+
+/* analysis.c */
+typedef enum {
+  CH_SAME,   /* runs once, in the parent's scope */
+  CH_SCOPED, /* runs once, in a scope of its own */
+  CH_REPEAT, /* runs repeatedly, in a scope of its own (loop condition/increment) */
+  CH_COND,   /* runs conditionally, in the parent's scope (match case) */
+  CH_FUNC    /* body of a function: a boundary for control flow */
+} ChildKind;
+typedef void (*ChildFn)(Stmt *child, ChildKind kind, void *data);
+void an_each_child(Stmt *n, ChildFn fn, void *data);
+int  an_needs_env(Stmt *n, int unsafe);
+int  an_needs_env_list(Stmt **list, size_t count);
+int  an_has_signal(Stmt *n);
+int  an_is_pure(Stmt *n);
+void an_collect_names(Codegen *cg, Program *program);
+NameInfo *an_find_name(Codegen *cg, const char *name);
+
+/* core.c */
+void  cg_line(Codegen *cg, const char *fmt, ...);
+void  cg_open(Codegen *cg);  /* "{" and indent */
+void  cg_close(Codegen *cg); /* dedent and "}" */
+int   cg_id(Codegen *cg);
+void  cg_write_string(FILE *f, const char *value); /* C string literal, or NULL */
+char *cg_string(const char *value);               /* same, malloc'd */
+void  cg_write_number(FILE *f, double value);
+int   cg_is_lvalue(Expr *expr);
+Scope *cg_push_scope(Codegen *cg, int is_env, const char *scope_name);
+Scope *cg_push_closure_scope(Codegen *cg, int env_id);
+void  cg_pop_scope(Codegen *cg);
+void  cg_scope_cleanup(Codegen *cg, Scope *s, int nvars);
+int   cg_cur_env(Codegen *cg);
+Var  *cg_declare_static(Codegen *cg, const char *name, int is_param);
+Res   cg_resolve(Codegen *cg, const char *name);
+int   cg_module_index(Codegen *cg, const char *module_name);
+
+/* stmt.c */
+void gen_block(Codegen *cg, Stmt **body, size_t body_count, int result, BlockKind kind);
+int  gen_if(Codegen *cg, IfExpr *node, int want);
+int  gen_while(Codegen *cg, WhileExpr *node, int want);
+int  gen_for(Codegen *cg, ForExpr *node, int want);
+int  gen_scoped_block(Codegen *cg, ScopedBlockExpr *node, int want);
+int  gen_match(Codegen *cg, MatchExpr *node, int want);
+int  gen_func_def(Codegen *cg, FuncDef *node, int top_level, int want);
+int  gen_type_declaration(Codegen *cg, TypeDeclaration *node, int want);
+int  gen_import(Codegen *cg, ImportStmt *node, int want);
+
+/* expr.c */
+int gen_expr(Codegen *cg, Expr *expr, int want);
+int gen_slot(Codegen *cg, Expr *expr);
+
+/* An operand of an operation. owned: the generated code holds a reference it
+   must release; otherwise the value is borrowed from a variable or is constant,
+   and is only valid until something else can write to that variable. */
+typedef struct {
+  char code[64];
+  int  owned;
+} Opnd;
+Opnd gen_opnd(Codegen *cg, Expr *e, int borrow_ok);
+void opnd_drop(Codegen *cg, Opnd *o);
 
 #endif

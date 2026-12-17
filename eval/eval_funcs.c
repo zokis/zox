@@ -52,7 +52,7 @@ static char *eval_dict_key_string(Expr *key_expr, Environment *env) {
   return key;
 }
 
-static RuntimeVal **indexed_slot(RuntimeVal *container, int idx) {
+RuntimeVal **indexed_slot(RuntimeVal *container, int idx) {
   if (container->type == LIST_T) {
     ListVal *list = (ListVal *)container;
     if (idx < 0) idx = (int)list->size + idx;
@@ -68,7 +68,7 @@ static RuntimeVal **indexed_slot(RuntimeVal *container, int idx) {
   return NULL;
 }
 
-static RuntimeVal **member_slot(RuntimeVal *object, const char *member) {
+RuntimeVal **member_slot(RuntimeVal *object, const char *member) {
   if (object->type != STRUCT_T) error("Attempted to assign member of a non-struct value.");
   StructVal *sv = (StructVal *)object;
   for (size_t i = 0; i < sv->type_def->field_count; i++) {
@@ -130,7 +130,7 @@ static RuntimeVal *writable_target(Expr *target, Environment *env, RuntimeVal **
   return *tmp;
 }
 
-static void store_in_slot(RuntimeVal **slot, RuntimeVal *value) {
+void store_in_slot(RuntimeVal **slot, RuntimeVal *value) {
   retain(value);
   release(*slot);
   *slot = value;
@@ -317,6 +317,14 @@ RuntimeVal *eval_call_expr(CallExpr *call_expr, Environment *env) {
     error(error_message);
   }
 
+  if (func->compiled != NULL) {
+    RuntimeVal **args = eval_call_args(call_expr, env, 0);
+    RuntimeVal *result = func->compiled(func->env, args);
+    zox_free_buf(ZOX_BUF_TEMP, args);
+    release(callee);
+    return result;
+  }
+
   if (func->builtin_func != NULL) {
     RuntimeVal **args = eval_call_args(call_expr, env, func->mutates_arg0);
     RuntimeVal *result = func->builtin_func(env, args, call_expr->arg_count);
@@ -350,8 +358,32 @@ RuntimeVal *zox_call_function(FunctionVal *func, Environment *env,
   if (func->builtin_func)
     return func->builtin_func(env, args, arg_count);
 
+  if (func->compiled) {
+    for (size_t i = 0; i < arg_count; i++) retain(args[i]);
+    return func->compiled(func->env, args);
+  }
+
   Environment *func_env = create_environment(func->env, "func_env");
   bind_call_args(func_env, func->params, args, arg_count, 1);
+  RuntimeVal *result = eval_function_body(func, func_env);
+  free_environment(func_env);
+  return result;
+}
+
+/* zox_call_function, except that the caller's reference to every argument is
+   handed over: nothing but the callee's frame holds them while the body runs. */
+RuntimeVal *zox_call_function_owned(FunctionVal *func, Environment *env,
+                                     RuntimeVal **args, size_t arg_count) {
+  if (func->builtin_func) {
+    RuntimeVal *result = func->builtin_func(env, args, arg_count);
+    for (size_t i = 0; i < arg_count; i++) release(args[i]);
+    return result;
+  }
+
+  if (func->compiled) return func->compiled(func->env, args);
+
+  Environment *func_env = create_environment(func->env, "func_env");
+  bind_call_args(func_env, func->params, args, arg_count, 0);
   RuntimeVal *result = eval_function_body(func, func_env);
   free_environment(func_env);
   return result;

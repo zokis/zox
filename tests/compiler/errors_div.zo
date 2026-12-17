@@ -1,0 +1,5 @@
+println("before");
+$ f(a, b) { _>> a / b }
+println(f(6, 3));
+println(f(1, 0));
+println("not reached");

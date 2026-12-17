@@ -102,14 +102,10 @@ perf-update: all
 
 ## Run benchmarks in dev mode to detect memory leaks.
 bench-leak: fulldev
-	@echo "Checking leaks in bench.zo (Standard)..."
+	@echo "Checking leaks in bench.zo..."
 	@ASAN_OPTIONS=detect_leaks=1 ./$(BIN) tests/benchmarks/bench.zo > /dev/null
-	@echo "Checking leaks in bench.zo (Arena 16MB)..."
-	@ASAN_OPTIONS=detect_leaks=1 ./$(BIN) --arena=16 tests/benchmarks/bench.zo > /dev/null
-	@echo "Checking leaks in bench_memory.zo (Standard)..."
+	@echo "Checking leaks in bench_memory.zo..."
 	@ASAN_OPTIONS=detect_leaks=1 ./$(BIN) tests/benchmarks/bench_memory.zo > /dev/null
-	@echo "Checking leaks in bench_memory.zo (Arena 16MB)..."
-	@ASAN_OPTIONS=detect_leaks=1 ./$(BIN) --arena=16 tests/benchmarks/bench_memory.zo > /dev/null
 	@echo "No leaks detected."
 
 ## Remove binaries and compiled libs.

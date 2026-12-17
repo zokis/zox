@@ -1,8 +1,8 @@
 ~> test { suite, test, assert_eq, test_summary };
 
-suite("Scoped Arenas |{ }|");
+suite("Scoped Blocks |{ }|");
 
-$ arena_sum(lst) {
+$ block_sum(lst) {
     let s = 0;
     @(let i = 0; i < len(lst); i = i + 1) {
         s = s + lst[i]
@@ -10,15 +10,15 @@ $ arena_sum(lst) {
     _>> s
 }
 
-test("Basic arena block", $ basic_arena() {
+test("Basic scoped block", $ basic_block() {
     let x = |{
         let temp = {1, 2, 3};
-        _>> arena_sum(temp)
+        _>> block_sum(temp)
     }|;
     assert_eq(x, 6)
 });
 
-test("Promotion of list", $ promo_list() {
+test("Block returns list", $ promo_list() {
     let x = |{
         let a = {10, 20};
         _>> a
@@ -28,7 +28,7 @@ test("Promotion of list", $ promo_list() {
     assert_eq(len(x), 2)
 });
 
-test("Nested arenas", $ nested_arena() {
+test("Nested blocks", $ nested_block() {
     let result = |{
         let inner = |{
             _>> "from inner"
@@ -47,7 +47,7 @@ test("Memory stability in loop", $ mem_stability() {
     assert_eq(1, 1)
 });
 
-test("Promotion deep clone", $ deep_promo() {
+test("Block returns nested value", $ deep_promo() {
     let x = |{
         let nested = { {1}, {2} };
         _>> nested
@@ -59,7 +59,7 @@ test("Promotion deep clone", $ deep_promo() {
     assert_eq(x[0][0], 99)
 });
 
-test("Promotion of dict", $ promo_dict() {
+test("Block returns dict", $ promo_dict() {
     let x = |{
         let d = ["a" -> 1; "b" -> 2];
         _>> d

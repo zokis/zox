@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include "malloc_safe.h"
 
-/* max free list depth per kind when no arena is configured */
+/* max free list depth per kind */
 #define POOL_CAP 128
 
 typedef struct PoolNode {
@@ -35,53 +35,6 @@ static ZoxBufStats    buf_stats[ZOX_BUF_KIND_COUNT];
 #define ZOX_BUF_STATS_ADD(kind, field, n) ((void)0)
 #define ZOX_BUF_STATS_SUB(kind, field, n) ((void)0)
 #endif
-
-static unsigned char *arena_base   = NULL;
-static size_t         arena_size   = 0;
-static size_t         arena_offset = 0;
-static int            force_heap   = 0;
-
-#define ARENA_OWNS(ptr) (arena_base && (unsigned char *)(ptr) >= arena_base && (unsigned char *)(ptr) < arena_base + arena_size)
-
-void zox_arena_init(size_t bytes) {
-  if (arena_base) free(arena_base);
-  arena_base   = (unsigned char *)malloc_safe(bytes, "ZoxArena");
-  arena_size   = bytes;
-  arena_offset = 0;
-}
-
-void zox_arena_destroy(void) {
-  if (arena_base) free(arena_base);
-  arena_base   = NULL;
-  arena_size   = 0;
-  arena_offset = 0;
-}
-
-void *zox_arena_get_base(void) { return (void *)arena_base; }
-size_t zox_arena_get_offset(void) { return arena_offset; }
-
-void zox_arena_set_offset(size_t offset) {
-  if (offset > arena_offset) return;
-  /* Arena objects are never pooled, ensuring safe O(1) reset. */
-  arena_offset = offset;
-}
-
-int zox_arena_owns(void *ptr) {
-  return ARENA_OWNS(ptr);
-}
-
-void zox_alloc_force_heap(int force) {
-  force_heap = force;
-}
-
-static void *arena_bump(size_t size) {
-  if (!arena_base) return NULL;
-  size_t aligned = (arena_offset + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
-  if (aligned + size > arena_size) return NULL;
-  void *ptr = arena_base + aligned;
-  arena_offset = aligned + size;
-  return ptr;
-}
 
 static void ignore_buf_kind(ZoxBufKind kind) {
   (void)kind;
@@ -120,19 +73,7 @@ void *zox_alloc_obj(ZoxAllocKind kind, size_t size, const char *label) {
     return node;
   }
 
-  if (kind == ZOX_ALLOC_ENV || force_heap) {
-    ZOX_STATS_INC(kind, heap);
-    return calloc_safe(1, size, label);
-  }
-
   ZOX_STATS_INC(kind, alloc);
-  void *ptr = arena_bump(size);
-  if (ptr) {
-    memset(ptr, 0, size);
-    ZOX_STATS_INC(kind, arena);
-    return ptr;
-  }
-  
   ZOX_STATS_INC(kind, heap);
   return calloc_safe(1, size, label);
 }
@@ -221,12 +162,10 @@ void zox_free_buf(ZoxBufKind kind, void *ptr) {
 void zox_free_obj(ZoxAllocKind kind, void *ptr) {
   if (!ptr) return;
   if (kind >= ZOX_ALLOC_KIND_COUNT) {
-    if (!ARENA_OWNS(ptr)) free_safe(ptr);
+    free_safe(ptr);
     return;
   }
   ZOX_STATS_INC(kind, freed);
-
-  if (ARENA_OWNS(ptr)) return;
 
   if (free_list_depth[kind] < POOL_CAP) {
     free_list_depth[kind]++;
@@ -276,18 +215,14 @@ static const char *buf_kind_names[ZOX_BUF_KIND_COUNT] = {
 void zox_alloc_report(FILE *out) {
 #if !ZOX_ALLOC_STATS
   fprintf(out, "alloc stats disabled; rebuild with ZOX_ALLOC_STATS=1\n");
-  if (arena_base) {
-    fprintf(out, "arena used=%zukB / total=%zukB\n",
-            arena_offset / 1024, arena_size / 1024);
-  }
   return;
 #else
-  fprintf(out, "pool  %-12s  %8s  %8s  %8s  %8s  %8s  %8s  %6s\n",
-          "kind", "alloc", "reuse", "arena", "heap", "freed", "pooled", "depth");
+  fprintf(out, "pool  %-12s  %8s  %8s  %8s  %8s  %8s  %6s\n",
+          "kind", "alloc", "reuse", "heap", "freed", "pooled", "depth");
   for (size_t i = 0; i < ZOX_ALLOC_KIND_COUNT; i++) {
-    fprintf(out, "pool  %-12s  %8zu  %8zu  %8zu  %8zu  %8zu  %8zu  %6zu\n",
+    fprintf(out, "pool  %-12s  %8zu  %8zu  %8zu  %8zu  %8zu  %6zu\n",
             kind_names[i],
-            stats[i].alloc, stats[i].reuse, stats[i].arena,
+            stats[i].alloc, stats[i].reuse,
             stats[i].heap,  stats[i].freed,  stats[i].pooled,
             stats[i].depth);
   }
@@ -298,10 +233,6 @@ void zox_alloc_report(FILE *out) {
             buf_kind_names[i],
             buf_stats[i].alloc, buf_stats[i].reallocs, buf_stats[i].freed,
             buf_stats[i].live_bytes, buf_stats[i].peak_bytes, buf_stats[i].total_bytes);
-  }
-  if (arena_base) {
-    fprintf(out, "arena used=%zukB / total=%zukB\n",
-            arena_offset / 1024, arena_size / 1024);
   }
 #endif
 }

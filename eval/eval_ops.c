@@ -108,19 +108,6 @@ static ListVal *eval_list_cross_product(ListVal *lhs, ListVal *rhs) {
 }
 
 static ListVal *eval_list_concat(ListVal *lhs, ListVal *rhs) {
-  if (lhs->base.ref_count == 1) {
-    size_t needed = lhs->size + rhs->size;
-    if (needed > lhs->capacity) {
-      list_reserve(lhs, needed > lhs->capacity * 2 ? needed : lhs->capacity * 2);
-    }
-    for (size_t i = 0; i < rhs->size; i++) {
-      lhs->items[lhs->size + i] = rhs->items[i];
-      retain(lhs->items[lhs->size + i]);
-    }
-    lhs->size = needed;
-    retain((RuntimeVal *)lhs);
-    return lhs;
-  }
   ListVal *new_list = MK_LIST(lhs->size + rhs->size);
   new_list->size = lhs->size + rhs->size;
   for (size_t i = 0; i < lhs->size; i++) {
@@ -231,16 +218,33 @@ static void dict_merge_entries(DictVal *dest, DictVal *src) {
 DictVal *eval_dict_binary_expr(DictVal *lhs, DictVal *rhs, const char *operator) {
   if (strcmp(operator, "+") != 0) return NULL;
 
-  if (lhs->base.ref_count == 1) {
-    dict_merge_entries(lhs, rhs);
-    retain((RuntimeVal *)lhs);
-    return lhs;
-  }
-
   DictVal *new_dict = MK_DICT(lhs->size + rhs->size);
   dict_merge_entries(new_dict, lhs);
   dict_merge_entries(new_dict, rhs);
   return new_dict;
+}
+
+/* `lhs + rhs` where the caller is the only owner of lhs (list or dict, same
+   type as rhs): lhs absorbs rhs. Returns lhs with ref +1. */
+RuntimeVal *eval_concat_into_owned(RuntimeVal *lhs, RuntimeVal *rhs) {
+  if (lhs->type == LIST_T) {
+    ListVal *l = (ListVal *)lhs;
+    ListVal *r = (ListVal *)rhs;
+    size_t count = r->size; /* fixed first: rhs may be lhs's own element */
+    size_t needed = l->size + count;
+    if (needed > l->capacity) {
+      list_reserve(l, needed > l->capacity * 2 ? needed : l->capacity * 2);
+    }
+    for (size_t i = 0; i < count; i++) {
+      l->items[l->size + i] = r->items[i];
+      retain(l->items[l->size + i]);
+    }
+    l->size = needed;
+  } else {
+    dict_merge_entries((DictVal *)lhs, (DictVal *)rhs);
+  }
+  retain(lhs);
+  return lhs;
 }
 
 static RuntimeVal *eval_string_binary_expr(StringVal *lhs, StringVal *rhs,

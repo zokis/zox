@@ -38,7 +38,7 @@ static void cleanup_full_env(Environment *env) {
   for (size_t i = 0; i < env->capacity; i++) {
     if (env->entries[i].key != NULL) {
       zox_free_buf(ZOX_BUF_STRING, env->entries[i].key);
-      release(env->entries[i].value);
+      if (env->entries[i].value != env->weak_self) release(env->entries[i].value);
     }
   }
   if (env->entries) {
@@ -119,6 +119,9 @@ Environment *create_environment(Environment *parent, char *scope_name) {
   env->so_handles      = NULL;
   env->so_handle_count = 0;
   env->registry_index  = 0;
+  env->is_toplevel     = 0;
+  env->frozen          = 0;
+  env->weak_self       = NULL;
   
   if (parent) retain_env(parent);
   register_env(env);
@@ -136,7 +139,7 @@ static void destroy_environment(Environment *env) {
   for (size_t i = 0; i < env->capacity; i++) {
     if (env->entries[i].key != NULL) {
       zox_free_buf(ZOX_BUF_STRING, env->entries[i].key);
-      release(env->entries[i].value);
+      if (env->entries[i].value != env->weak_self) release(env->entries[i].value);
       env->entries[i].key = NULL;
       env->entries[i].value = NULL;
     }
@@ -195,6 +198,11 @@ static void detach_val_env(RuntimeVal *val) {
       if (dv->entries[i].key != NULL) {
         detach_val_env(dv->entries[i].value);
       }
+    }
+  } else if (val->type == STRUCT_T) {
+    StructVal *sv = (StructVal *)val;
+    for (size_t i = 0; i < sv->type_def->field_count; i++) {
+      detach_val_env(sv->values[i]);
     }
   }
 }
@@ -288,14 +296,23 @@ void assign_var(Environment *env, const char *varname, RuntimeVal *value) {
   Environment *current = env;
   size_t index;
 
+  Environment *prev = NULL;
+
   while (current != NULL) {
     if (find_entry_index(current, varname, &index)) {
+      if (current->frozen) {
+        /* Captured by copy: the assignment only lives in this call's frame. */
+        if (!prev) error("Cannot assign into a closure capture.");
+        declare_var(prev, varname, value);
+        return;
+      }
       if (current->entries[index].value == value) return;
       release(current->entries[index].value);
       current->entries[index].value = value;
       retain(value);
       return;
     }
+    prev = current;
     current = current->parent;
   }
 
@@ -338,4 +355,65 @@ Environment *resolve(Environment *env, const char *varname) {
            "Cannot resolve variable '%s' as it does not exist.", varname);
   error(error_message);
   return NULL;
+}
+
+RuntimeVal **lookup_slot_mut(Environment *env, const char *varname) {
+  Environment *current = env;
+  Environment *prev = NULL;
+  size_t index;
+
+  while (current != NULL) {
+    if (find_entry_index(current, varname, &index)) {
+      if (!current->frozen) return &current->entries[index].value;
+      if (!prev) error("Cannot mutate a closure capture.");
+      declare_var(prev, varname, current->entries[index].value);
+      find_entry_index(prev, varname, &index);
+      return &prev->entries[index].value;
+    }
+    prev = current;
+    current = current->parent;
+  }
+
+  char error_message[100];
+  snprintf(error_message, sizeof(error_message),
+           "Value not found for variable %s\n", varname);
+  error(error_message);
+  return NULL;
+}
+
+Environment *capture_environment(Environment *def_env) {
+  if (def_env->is_toplevel) {
+    retain_env(def_env);
+    return def_env;
+  }
+
+  Environment *top = def_env;
+  while (top->parent != NULL && !top->is_toplevel) top = top->parent;
+
+  Environment *capture = create_environment(top, "capture");
+  size_t index;
+  /* Innermost scope first, so shadowing is preserved. */
+  for (Environment *e = def_env; e != top; e = e->parent) {
+    for (size_t i = 0; i < e->capacity; i++) {
+      if (e->entries[i].key == NULL) continue;
+      if (find_entry_index(capture, e->entries[i].key, &index)) continue;
+      declare_var(capture, e->entries[i].key, e->entries[i].value);
+    }
+  }
+  capture->frozen = 1;
+  return capture;
+}
+
+void capture_set_self(Environment *capture, const char *name, RuntimeVal *self) {
+  size_t index;
+  if (!capture || !capture->frozen || capture->weak_self) return;
+  if (find_entry_index(capture, name, &index)) {
+    release(capture->entries[index].value);
+    capture->entries[index].value = self;
+  } else {
+    /* declare_var retains; drop that ref so the capture does not own its function. */
+    declare_var(capture, name, self);
+    self->ref_count--;
+  }
+  capture->weak_self = self;
 }

@@ -37,8 +37,8 @@ typedef enum {
   BreakTk,             // 30  ~!!
   ContinueTk,          // 31  __>
   ReturnTk,            // 32  _>>
-  OpenArenaTk,         // 33  |{
-  CloseArenaTk,        // 34  }|
+  OpenScopedTk,         // 33  |{
+  CloseScopedTk,        // 34  }|
   ReturnSuccessTk,     // 35  _>>@
   ReturnErrorTk,       // 36  _>>!
   UnwrapTk,            // 37  !? (postfix)

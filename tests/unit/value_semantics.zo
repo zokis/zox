@@ -1,0 +1,162 @@
+~> test { suite, test, assert_eq, assert_true, test_summary };
+
+suite("Value semantics");
+
+type Point { x, y };
+type Line { a, b };
+
+test("assignment copies a list", $ t_copy_list() {
+    let a = {1, 2};
+    let b = a;
+    b[0] = 99;
+    b << 3;
+    assert_eq(a, {1, 2});
+    assert_eq(b, {99, 2, 3})
+});
+
+test("assignment copies a dict", $ t_copy_dict() {
+    let a = ["k" -> 1];
+    let b = a;
+    b{"k"} = 2;
+    b{"new"} = 3;
+    assert_eq(a{"k"}, 1);
+    assert_eq(len(a), 1);
+    assert_eq(b{"k"}, 2)
+});
+
+test("assignment copies a struct", $ t_copy_struct() {
+    let p = Point(1, 2);
+    let q = p;
+    q.x = 10;
+    assert_eq(p.x, 1);
+    assert_eq(q.x, 10)
+});
+
+$ set_first(l) { l[0] = 7; l }
+$ push_one(l) { l << 1; l }
+
+test("function cannot change the caller's argument", $ t_args() {
+    let a = {1, 2};
+    let b = set_first(a);
+    assert_eq(a, {1, 2});
+    assert_eq(b, {7, 2});
+    let c = push_one(a);
+    assert_eq(a, {1, 2});
+    assert_eq(c, {1, 2, 1})
+});
+
+test("nested path writes reach the variable", $ t_paths() {
+    let m = {{1, 2}, {3, 4}};
+    m[1][0] = 30;
+    m[0] << 5;
+    assert_eq(m, {{1, 2, 5}, {30, 4}});
+
+    let d = ["xs" -> {1}; "p" -> Point(0, 0)];
+    d{"xs"} << 2;
+    d{"xs"}[0] = 10;
+    d{"p"}.y = 9;
+    assert_eq(d{"xs"}, {10, 2});
+    assert_eq(d{"p"}.y, 9);
+
+    let line = Line(Point(0, 0), Point(1, 1));
+    line.b.x = 5;
+    assert_eq(line.b.x, 5);
+    assert_eq(line.a.x, 0)
+});
+
+test("nested writes do not leak into copies", $ t_nested_copy() {
+    let m = {{1, 2}, {3, 4}};
+    let snapshot = m;
+    m[0][0] = 100;
+    assert_eq(snapshot[0][0], 1);
+    assert_eq(m[0][0], 100)
+});
+
+test("a value cannot contain itself", $ t_no_cycle() {
+    let a = {1, 2};
+    a[0] = a;
+    assert_eq(a, {{1, 2}, 2});
+    a << a;
+    assert_eq(len(a), 3);
+    assert_eq(a[2], {{1, 2}, 2});
+    let d = ["n" -> 1];
+    d{"self"} = d;
+    assert_eq(d{"self"}, ["n" -> 1])
+});
+
+test("setdefault writes into the caller's dict", $ t_setdefault() {
+    let d = ["a" -> 1];
+    let copy = d;
+    assert_eq(setdefault(d, "b", 2), 2);
+    assert_eq(d{"b"}, 2);
+    assert_eq(len(copy), 1)
+});
+
+test("temporaries can be extended", $ t_temps() {
+    let a = {1};
+    let b = a + {2} + {3};
+    assert_eq(a, {1});
+    assert_eq(b, {1, 2, 3});
+    let d = ["a" -> 1];
+    let e = d + ["b" -> 2] + ["c" -> 3];
+    assert_eq(len(d), 1);
+    assert_eq(len(e), 3)
+});
+
+suite("Closures capture by copy");
+
+test("capture is a snapshot", $ t_snapshot() {
+    let n = 1;
+    let xs = {1, 2};
+    $ read() { {n, xs} }
+    n = 2;
+    xs << 3;
+    assert_eq(read(), {1, {1, 2}})
+});
+
+test("writes inside a closure stay inside the call", $ t_local_write() {
+    let c = 0;
+    let xs = {1};
+    $ inc() { c = c + 1; xs << c; {c, xs} }
+    assert_eq(inc(), {1, {1, 1}});
+    assert_eq(inc(), {1, {1, 1}});
+    assert_eq(c, 0);
+    assert_eq(xs, {1})
+});
+
+$ make_adder(n) { $ add(x) { x + n } add }
+
+test("closure outlives its defining call", $ t_escape() {
+    let add5 = make_adder(5);
+    let add7 = make_adder(7);
+    assert_eq(add5(1), 6);
+    assert_eq(add7(1), 8)
+});
+
+test("local function can call itself", $ t_local_recursion() {
+    $ fact(n) { ?(n <= 1) { _>> 1 }; n * fact(n - 1) }
+    assert_eq(fact(5), 120)
+});
+
+test("nested closures see outer captures", $ t_nested_closures() {
+    let base = 10;
+    $ outer(a) {
+        $ inner(b) { base + a + b }
+        inner
+    }
+    let f = outer(1);
+    assert_eq(f(2), 13)
+});
+
+let module_counter = 0;
+let module_log = {};
+$ bump() { module_counter = module_counter + 1; module_log << module_counter; module_counter }
+
+test("functions can update module variables", $ t_module_state() {
+    bump();
+    bump();
+    assert_eq(module_counter, 2);
+    assert_eq(module_log, {1, 2})
+});
+
+test_summary();

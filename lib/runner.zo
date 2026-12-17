@@ -1,6 +1,6 @@
 ~> os { sleep };
 
--# run_infinite: Executa uma tarefa para sempre com isolamento de arena.
+-# run_infinite: Executa uma tarefa para sempre em escopo próprio.
 $ run_infinite(worker, delay_ms) {
     #(true) {
         |{
@@ -25,7 +25,7 @@ $ run_stateful(worker, initial_state, delay_ms) {
     }
 }
 
--# run_task: Executa uma tarefa N vezes com isolamento de arena.
+-# run_task: Executa uma tarefa N vezes em escopo próprio.
 $ run_task(worker, n, delay_ms) {
     @(let i = 0; i < n; i = i + 1) {
         |{

@@ -58,6 +58,7 @@ typedef struct {
   Environment *env;
   RuntimeVal *(*builtin_func)(Environment *env, RuntimeVal **args,
                                size_t arg_count);
+  int mutates_arg0; /* builtin updates its first argument in place (e.g. setdefault) */
 } FunctionVal;
 
 typedef struct {
@@ -126,7 +127,6 @@ ModuleVal *MK_MODULE(Environment *env);
 void list_reserve(ListVal *list, size_t capacity);
 void dict_reserve(DictVal *dict, size_t capacity);
 
-RuntimeVal *promote_val(RuntimeVal *val);
 char *dict_key_to_string(RuntimeVal *val);
 Entry *dict_find_entry(DictVal *dict, const char *key);
 RuntimeVal *dict_get_val(DictVal *dict, const char *key);

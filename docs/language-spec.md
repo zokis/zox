@@ -95,7 +95,7 @@ Lists:
 | `list & list` | intersection |
 | `list \| list` | union |
 | `list ^ list` | symmetric difference |
-| `list << value` | append, mutates list |
+| `list << value` | append; in place when `list` is a variable or a path into one |
 
 Element-wise list operators: `&+`, `&-`, `&*`, `&/`, `&%`.
 
@@ -169,7 +169,8 @@ $ add(a, b) {
 println(add(2, 3)) -# 5
 ```
 
-Functions are first-class and capture their definition environment.
+Functions are first-class. A function defined inside another function or block
+captures the local variables it can see **by copy**, at the moment it is defined.
 
 ```zox
 $ make_adder(n) {
@@ -179,6 +180,96 @@ $ make_adder(n) {
 let add5 = make_adder(5);
 println(add5(10)) -# 15
 ```
+
+Rules:
+
+- Later changes to the outer variable are not seen by the function, and
+  assignments the function makes to a captured variable last only for that call.
+- Variables of the module (top level of a file) are not captured: functions read
+  and write them directly, so shared mutable state lives at module level.
+- A local function can call itself, and can call local functions defined
+  **before** it. It cannot call a local function defined after it (see
+  "Known limitation" below).
+
+```zox
+$ counter_demo() {
+    let c = 0;
+    $ inc() { c = c + 1; c }
+    inc();
+    println(inc()); -# 1 (each call starts from the captured 0)
+    println(c)      -# 0
+}
+```
+
+### Known limitation: mutual recursion between local functions
+
+A function captures the locals visible when it is defined, so it cannot see a
+sibling defined later. Two local functions that call each other therefore fail:
+
+```zox
+$ check(n) {
+    $ is_even(x) { ?(x == 0) { _>> true }; is_odd(x - 1) }
+    $ is_odd(x)  { ?(x == 0) { _>> false }; is_even(x - 1) }
+    is_even(n)
+}
+check(4)
+-# Error: Value not found for variable is_odd
+```
+
+Module-level functions are not affected, because they read the module scope
+directly:
+
+```zox
+$ is_even(x) { ?(x == 0) { _>> true }; is_odd(x - 1) }
+$ is_odd(x)  { ?(x == 0) { _>> false }; is_even(x - 1) }
+println(is_even(4)) -# true
+```
+
+Workarounds, in order of preference:
+
+1. Move the functions to module level when they do not use the enclosing
+   function's locals.
+2. Pass the other function as an argument:
+
+```zox
+$ is_even(x, odd) { ?(x == 0) { _>> true }; odd(x - 1, is_even) }
+$ is_odd(x, even) { ?(x == 0) { _>> false }; even(x - 1, is_odd) }
+println(is_even(4, is_odd)) -# true
+```
+
+## Value Semantics
+
+Every value behaves as an independent copy. Assigning a list, dict or struct to
+another variable, storing it in a collection, or passing it to a function never
+creates an alias.
+
+```zox
+let a = {1, 2};
+let b = a;
+b[0] = 99;
+println(a) -# {1, 2}
+println(b) -# {99, 2}
+
+$ set_first(l) { l[0] = 7; l }
+let c = set_first(a);
+println(a) -# {1, 2}
+println(c) -# {7, 2}
+```
+
+A write changes only the variable at the root of the path:
+
+```zox
+let m = {{1, 2}, {3, 4}};
+m[1][0] = 30;     -# index, key and field paths can be combined
+m[0] << 5;
+println(m)        -# {{1, 2, 5}, {30, 4}}
+```
+
+To get a changed collection out of a function, return it and assign the
+result (`xs = with_item(xs, 4)`). The only builtin that writes into its
+argument is `setdefault(dict, key, value)`.
+
+A value can never contain itself: `a[0] = a` stores a copy of `a`.
 
 ## Custom Types
 
@@ -224,13 +315,13 @@ let p = Person("Alice", Address("NYC", "10001"));
 println(p.address.city)
 ```
 
-## Scoped Arenas / Promotion Blocks
+## Scoped Blocks
 
-Promotion blocks use the `|{ ... }|` form.
+Scoped blocks use the `|{ ... }|` form.
 
-They execute a temporary scope intended for short-lived allocations. The final
-value returned with `_>>` is promoted out of the block (deep-cloned when
-necessary), so the caller receives a stable value.
+They run their body in a new scope and are expressions: `_>>` inside the block
+ends the block (not the enclosing function) and its value becomes the value of
+the block. Variables declared inside are released when the block ends.
 
 ```zox
 let x = |{

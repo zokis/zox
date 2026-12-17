@@ -108,7 +108,10 @@ Evaluation rules:
 
 - values return with caller ownership
 - binary expressions evaluate both sides, compute result, release operands
-- function calls create child envs from captured definition env
+- function calls create a child env of the function's env: the module scope
+  for module-level functions, a frozen capture snapshot for local ones
+- writes (`a[i] = v`, `a{k} = v`, `a.f = v`, `a << v`) resolve the target as a
+  place and make each container on the path uniquely owned before writing
 - builtins call C function pointers directly
 - pure Zox functions evaluate body statements in function env
 
@@ -158,39 +161,8 @@ Runtime allocation (`zox_alloc.c`):
 
 - pooled fixed-size structs: `NumberVal`, `StringVal`, `ListVal`, `DictVal`, `Entry`, `FunctionVal`, `Environment`
 - not pooled: string contents, list item arrays, dict bucket arrays, AST arrays, token arrays
-- `--arena=NMB` pre-allocates N MB as a general backing arena for all pooled types:
-  - first allocation of each object bumps from the arena
-  - freed arena-owned objects return to the per-type free list for reuse
-  - peak allocations that exceed the arena go to `malloc` and are freed immediately on release — they do not accumulate in the free list
-- without `--arena`: per-type free lists with a cap of 64 objects; excess freed immediately
-- `--alloc-stats` prints per-kind counters (alloc, reuse, arena, heap, freed, pooled, depth) and arena usage to stderr
-
-Arena sizing:
-
-- `--arena` is a tuning knob, not a guaranteed speedup.
-- A too-small arena can be slower than no arena. Once the arena fills, overflow
-  allocations fall back to `malloc`, so the run may pay both arena bookkeeping
-  and heap allocation costs.
-- To estimate a useful size, run the target program with a deliberately large
-  arena and allocation stats:
-
-```bash
-./zox --arena=64MB --alloc-stats program.zo
-```
-
-- Use the final `arena used=... / total=...` line to choose a smaller value
-  with headroom. For example, `arena used=6233kB / total=65536kB` suggests
-  trying `--arena=8MB` or `--arena=12MB`.
-- Avoid sizes where usage is at or near the limit, such as
-  `arena used=4095kB / total=4096kB`; that indicates exhaustion or near
-  exhaustion and should be benchmarked against running without an arena.
-- Validate candidate sizes with repeated timing and RSS measurements, for
-  example:
-
-```bash
-RUNS=30 ARENA=8MB scripts/compare_arena.sh program.zo
-RUNS=30 ARENA=16MB scripts/compare_arena.sh program.zo
-```
+- per-type free lists with a cap of 128 objects; excess freed immediately
+- `--alloc-stats` prints per-kind counters (alloc, reuse, heap, freed, pooled, depth) to stderr
 
 ## Environment
 
@@ -217,12 +189,17 @@ Responsibilities:
 - environment reference counting
 - imported module AST ownership
 - dynamic module handle ownership
-- captured-env cycle breaking
+- closure capture snapshots (`capture_environment`)
+- toplevel-scope cycle breaking at shutdown
 
 
 ## Ownership Contract
 
-Runtime values and environments use manual reference counting.
+Zox values have value semantics. The runtime implements that with shared,
+reference-counted objects that are copied on write: a "copy" is a retained
+pointer, and the real (one level deep) copy happens only when an owner writes
+to an object that someone else also holds (`slot_make_unique`). Because a
+shared object is never written, values can never form cycles.
 
 | Operation | Ownership |
 |---|---|
@@ -232,15 +209,33 @@ Runtime values and environments use manual reference counting.
 | `assign_var()` | releases old value, retains new value |
 | `list_append_val()` | retains appended item |
 | `dict_set_val()` | retains stored value |
-| `MK_FUNCTION(..., env, ...)` | retains captured env |
-| `free_runtime_val(FUNCTION_T)` | releases captured env |
+| `MK_FUNCTION(..., env, ...)` | keeps `capture_environment(env)` |
+| `free_runtime_val(FUNCTION_T)` | releases that env |
+| `resolve_mut(expr, env)` | borrowed, uniquely-owned container at a place |
+| `slot_make_unique(slot)` | replaces a shared container by its own copy |
+
+Scopes and closures:
+
+- an env is either toplevel (`is_toplevel`: the global scope and each module
+  scope), a frame/block env, or a frozen capture
+- frame and block envs are released when their frame or block ends; nothing
+  outlives them, because functions do not point at them
+- `capture_environment()` returns the toplevel env itself for module-level
+  functions; otherwise it copies every visible local into a new frozen env
+  whose parent is the toplevel env
+- a write to a captured name is redirected to the calling frame
+  (`assign_var`, `lookup_slot_mut`), so captures are immutable
+- a capture refers to its own function through `weak_self` (not retained), so
+  local functions can recurse without owning themselves
+- known limitation: a capture is a snapshot taken when the function is defined,
+  so a local function cannot see a sibling defined after it (no mutual
+  recursion between local functions). A forward declaration (`$ a, b;`) with
+  late-bound weak references to the group would lift this; not implemented
 
 Cycle handling:
 
-- closures retain definition envs
-- imported module envs can contain private functions capturing same env
-- `break_env_cycles()` walks reachable values and clears captured env refs
-  before final shutdown
+- the only remaining cycles are toplevel env <-> the functions it declares
+- `break_env_cycles()` clears those env refs before final shutdown
 
 ## Imports
 
